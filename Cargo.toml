@@ -10,7 +10,7 @@ keywords = ["proxy", "openai", "llm", "gateway", "rate-limiting"]
 categories = ["network-programming", "web-programming::http-server"]
 
 [dependencies]
-axum = "0.8"
+axum = "0.8.9"
 tokio = { version = "1.54.1", features = [
 	"rt-multi-thread",
 	"macros",
@@ -18,27 +18,30 @@ tokio = { version = "1.54.1", features = [
 	"time",
 	"sync",
 ] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-hmac = "0.12"
-sha2 = "0.10"
-subtle = "2"
-getrandom = "0.2"
-pbkdf2 = "0.12"
-base64 = "0.22"
-reqwest = { version = "0.12", default-features = false, features = [
-	"rustls-tls",
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+hmac = "0.13.0"
+sha2 = "0.11.1"
+subtle = "2.6.1"
+getrandom = "0.4.3"
+pbkdf2 = "0.13.0"
+base64 = "0.23.1"
+reqwest = { version = "0.13.5", default-features = false, features = [
+	"rustls",
 	"stream",
 	"gzip",
 ] }
-bytes = "1"
+bytes = "1.12.2"
 tokio-stream = "0.1"
 futures-util = "0.3"
+humantime = "2.4.0"
+smol = "2.0.2"
+sse-stream = "0.3.0"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }
-reqwest = { version = "0.12", default-features = false, features = [
-	"rustls-tls",
+reqwest = { version = "0.13.5", default-features = false, features = [
+	"rustls",
 	"json",
 	"cookies",
 ] }

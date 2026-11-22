@@ -63,6 +63,7 @@ pub struct Saving {
     pub usd: f64,
 }
 
+#[derive(Debug)]
 pub struct Ledger {
     path: Option<PathBuf>,
     /// Totals as of process start. Metrics restart at zero, so every published

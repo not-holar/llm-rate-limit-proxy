@@ -8,15 +8,16 @@
 //! catalog — otherwise a harness listing models never discovers them.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::config::Alias;
 
 /// A provider's catalog as last seen, with when it was fetched.
+#[derive(Debug)]
 struct Entry {
     fetched: Instant,
     models: Vec<Value>,
@@ -30,7 +31,7 @@ struct Entry {
 /// figure only when refusing a request that exceeded it, so that refusal is the
 /// one moment the number is knowable. Recording it there lets the catalog answer
 /// the question from then on.
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct Limits(Mutex<HashMap<String, u64>>);
 
 impl Limits {
@@ -58,6 +59,7 @@ impl Limits {
     }
 }
 
+#[derive(Debug)]
 pub struct Catalog {
     /// Atomic so a settings change takes effect on the next lookup rather than
     /// at the next restart — the console offers this as a live setting.

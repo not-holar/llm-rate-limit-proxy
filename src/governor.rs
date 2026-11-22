@@ -56,7 +56,7 @@ const MIN_LIMIT: usize = 2;
 /// then rose to 21.
 const GROW_INTERVAL: Duration = Duration::from_secs(60);
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct ModelState {
     /// Concurrency cap; 0 means ungoverned.
     limit: usize,
@@ -92,7 +92,7 @@ pub struct ModelPressure {
     pub inflight: usize,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Governor {
     models: Mutex<HashMap<String, ModelState>>,
 }

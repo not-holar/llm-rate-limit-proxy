@@ -97,7 +97,7 @@ pub struct Provider {
 /// in one shape is forwarded in that shape, so a request can only be served by a
 /// provider speaking the same one — which is why this is a routing input and not
 /// just an auth detail.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
 pub enum Protocol {
     /// `POST /v1/chat/completions` with `Authorization: Bearer`.
     // Spelled the way someone would type it, rather than the `open_ai` that

@@ -36,7 +36,7 @@ type SummaryMap = Mutex<HashMap<String, Summary>>;
 /// per metric and get them wrong, and what an operator asks first is "what is
 /// it normally, and how bad does it get". Prometheus reads `_sum` and `_count`
 /// as a summary; the dashboard shows the average and the worst case.
-#[derive(Default, Clone, Copy, Serialize)]
+#[derive(Default, Clone, Copy, Serialize, Debug)]
 pub struct Summary {
     pub sum: u64,
     pub count: u64,
@@ -56,7 +56,7 @@ impl Summary {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct Metrics {
     /// (client, model, status) -> count
     requests: Mutex<HashMap<(String, String, String), u64>>,
@@ -95,8 +95,8 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    pub async fn record_request(&self, client: &str, model: &str, status: &str) {
-        let (client, model, status) = (sanitize(client), sanitize(model), sanitize(status));
+    pub async fn record_request(&self, client: &str, model: &str, status: u16) {
+        let (client, model, status) = (sanitize(client), sanitize(model), status.to_string());
         let mut m = self.requests.lock().await;
         let key = (client.clone(), model, status.clone());
         if !m.contains_key(&key) && m.len() >= MAX_SERIES {
@@ -568,9 +568,9 @@ mod tests {
     #[tokio::test]
     async fn counts_accumulate_per_series() {
         let m = Metrics::default();
-        m.record_request("alice", "gpt", "200").await;
-        m.record_request("alice", "gpt", "200").await;
-        m.record_request("alice", "gpt", "429").await;
+        m.record_request("alice", "gpt", 200).await;
+        m.record_request("alice", "gpt", 200).await;
+        m.record_request("alice", "gpt", 429).await;
         let out = m.render().await;
         assert!(out.contains(
             r#"llm_rate_limit_proxy_requests_total{client="alice",model="gpt",status="200"} 2"#
@@ -586,7 +586,7 @@ mod tests {
         assert_eq!(sanitize(""), "unknown");
         // Unsafe chars are filtered out, so nothing can break the exposition format.
         let m = Metrics::default();
-        m.record_request("x", "evil\"\nmodel", "200").await;
+        m.record_request("x", "evil\"\nmodel", 200).await;
         assert!(
             m.render().await.contains(r#"model="evilmodel""#),
             "got: {}",
@@ -598,7 +598,7 @@ mod tests {
     async fn series_count_is_capped() {
         let m = Metrics::default();
         for i in 0..(MAX_SERIES + 50) {
-            m.record_request("c", &format!("model-{i}"), "200").await;
+            m.record_request("c", &format!("model-{i}"), 200).await;
         }
         let series = m
             .render()
@@ -635,7 +635,7 @@ mod tests {
     #[tokio::test]
     async fn ttft_and_speed_surface_per_model() {
         let m = Metrics::default();
-        m.record_request("c", "fast", "200").await;
+        m.record_request("c", "fast", 200).await;
         m.record_ttft("fast", 120).await;
         m.record_ttft("fast", 480).await;
         // 200 completion tokens in 2s = 100/sec
@@ -651,7 +651,7 @@ mod tests {
     #[tokio::test]
     async fn speed_ignores_measurements_it_cannot_trust() {
         let m = Metrics::default();
-        m.record_request("c", "m", "200").await;
+        m.record_request("c", "m", 200).await;
         m.record_speed("m", 0, 1000).await;
         m.record_speed("m", 100, 0).await;
         assert_eq!(m.stats().await.models[0].avg_tokens_per_sec, 0);
@@ -661,7 +661,7 @@ mod tests {
     #[tokio::test]
     async fn truncation_is_counted_separately_from_completion() {
         let m = Metrics::default();
-        m.record_request("c", "m", "200").await;
+        m.record_request("c", "m", 200).await;
         m.record_finish("m", "stop").await;
         m.record_finish("m", "length").await;
         m.record_finish("m", "length").await;
@@ -723,9 +723,9 @@ mod tests {
     #[tokio::test]
     async fn stats_aggregate_by_dimension() {
         let m = Metrics::default();
-        m.record_request("alice", "gpt", "200").await;
-        m.record_request("bob", "gpt", "200").await;
-        m.record_request("alice", "claude", "429").await;
+        m.record_request("alice", "gpt", 200).await;
+        m.record_request("bob", "gpt", 200).await;
+        m.record_request("alice", "claude", 429).await;
         m.record_latency("gpt", 100).await;
         m.record_latency("gpt", 300).await;
         m.record_tokens("gpt", 10, 20).await;

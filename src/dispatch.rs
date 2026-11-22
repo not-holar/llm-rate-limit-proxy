@@ -18,6 +18,7 @@ pub struct Permit {
     pub no_v1: bool,
 }
 
+#[derive(Debug)]
 pub struct Dispatcher {
     pool: PoolHandle,
     /// Tokio's mutex is fair, so waiters are served strictly in arrival order.
@@ -35,19 +36,18 @@ impl Dispatcher {
     /// Acquire any rate slot, blocking until one is available. Convenience for
     /// callers that don't care which provider or lane serves them.
     pub async fn acquire(&self) -> Permit {
-        self.acquire_for(None, &[], None, None)
+        self.acquire_for(None, None, None)
             .await
             .expect("acquire on a non-empty pool")
     }
 
-    /// Acquire a slot on a lane matching `provider` (any provider if `None`) and not
-    /// in `exclude`. Blocks while eligible lanes are saturated; returns `None`
+    /// Acquire a slot on a lane matching `provider` (any provider if `None`).
+    /// Blocks while eligible lanes are saturated; returns `None`
     /// immediately when *no* eligible lane exists, so the caller can fall through to
     /// the next routing target. Fair (FIFO) via the gate; a dropped caller yields.
     pub async fn acquire_for(
         &self,
         provider: Option<&str>,
-        exclude: &[usize],
         session: Option<u64>,
         protocol: Option<Protocol>,
     ) -> Option<Permit> {
@@ -65,7 +65,6 @@ impl Dispatcher {
                 // OpenAI upstream earns a 400 no matter which key serves it.
                 if provider.is_some_and(|p| lane.provider != p)
                     || protocol.is_some_and(|w| lane.protocol != w)
-                    || exclude.contains(&idx)
                 {
                     continue;
                 }
@@ -163,11 +162,11 @@ mod tests {
         let pool = Pool::with_window(vec![spec("a", 2), spec("b", 2)], Duration::from_secs(60));
         let d = Dispatcher::new(handle(pool));
         let s = Some(0xBEEFu64);
-        let first = d.acquire_for(None, &[], s, None).await.unwrap().lane_idx;
-        let second = d.acquire_for(None, &[], s, None).await.unwrap().lane_idx;
+        let first = d.acquire_for(None, s, None).await.unwrap().lane_idx;
+        let second = d.acquire_for(None, s, None).await.unwrap().lane_idx;
         assert_eq!(first, second, "a session should stay on its own lane");
         // That lane is now at its rpm of 2, so the third has to spill.
-        let third = d.acquire_for(None, &[], s, None).await.unwrap().lane_idx;
+        let third = d.acquire_for(None, s, None).await.unwrap().lane_idx;
         assert_ne!(third, first, "a full affinity lane must spill, not block");
     }
 

@@ -2,6 +2,7 @@
 //! tokens, client API keys, the `require_session` guard, and login/logout. Kept in
 //! one place so the security posture is auditable from a single file.
 
+use hmac::KeyInit;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -72,7 +73,7 @@ fn sha256_hex(data: &[u8]) -> String {
 /// stored as `pbkdf2$sha256$<rounds>$<b64salt>$<b64hash>`.
 pub fn hash_password(pw: &str) -> String {
     let mut salt = [0u8; 16];
-    getrandom::getrandom(&mut salt).expect("system RNG");
+    getrandom::fill(&mut salt).expect("system RNG");
     let mut out = [0u8; 32];
     pbkdf2_hmac::<Sha256>(pw.as_bytes(), &salt, PBKDF2_ROUNDS, &mut out);
     format!("pbkdf2$sha256${PBKDF2_ROUNDS}${}${}", b64(&salt), b64(&out))
@@ -97,6 +98,7 @@ pub fn verify_password(pw: &str, stored: &str) -> bool {
 
 // --- Sessions ----------------------------------------------------------------
 
+#[derive(Debug)]
 struct LoginThrottle {
     fails: u32,
     window_start: Instant,
@@ -105,6 +107,7 @@ struct LoginThrottle {
 /// Session machinery: an HMAC signing key (random per boot, so sessions reset on
 /// restart), the `trust_proxy` flag that marks cookies `Secure`, and the shared
 /// failed-login throttle.
+#[derive(Debug)]
 pub struct Admin {
     key: [u8; 32],
     trust_proxy: bool,
@@ -114,7 +117,7 @@ pub struct Admin {
 impl Admin {
     pub fn new(trust_proxy: bool) -> Self {
         let mut key = [0u8; 32];
-        getrandom::getrandom(&mut key).expect("system RNG");
+        getrandom::fill(&mut key).expect("system RNG");
         Self {
             key,
             trust_proxy,
@@ -458,7 +461,7 @@ pub async fn logout(State(state): State<Arc<AppState>>) -> Response {
 /// persist (digest + last-4 only — the secret itself is never stored).
 pub fn new_client_key(label: &str, owner: &str) -> (String, ClientKey) {
     let mut bytes = [0u8; 32];
-    getrandom::getrandom(&mut bytes).expect("system RNG");
+    getrandom::fill(&mut bytes).expect("system RNG");
     let secret = format!("lrlp_{}", b64(&bytes));
     let last4 = secret[secret.len() - 4..].to_string();
     let record = ClientKey {

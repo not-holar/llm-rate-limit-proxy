@@ -24,6 +24,7 @@ use axum::routing::{any, get, post};
 use axum::{Json, Router};
 
 /// Shared application state. One `Arc<AppState>` is handed to every request.
+#[derive(Debug)]
 pub struct AppState {
     /// The persisted source of truth; its mutex doubles as the save-mutex.
     pub store: Mutex<config::StoredConfig>,

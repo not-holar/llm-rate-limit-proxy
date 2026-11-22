@@ -4,6 +4,7 @@
 //! token bucket.
 
 use std::collections::VecDeque;
+use std::fmt::Display;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
@@ -69,8 +70,44 @@ impl SlidingWindow {
         }
     }
 }
+/// A smaller subset of [`Lane`]. For comparing, hashing, etc.
+#[derive(Debug, PartialEq, Eq, Hash, Clone)]
+pub struct LaneSkeleton {
+    pub base_url: String,
+    pub key: String,
+    pub model: String,
+    pub protocol: Protocol,
+    pub no_v1: bool,
+}
 
-/// One upstream lane: an API key on a provider, with its own limiter.
+impl From<&Lane> for LaneSkeleton {
+    fn from(lane: &Lane) -> Self {
+        LaneSkeleton {
+            base_url: lane.base_url.to_owned(),
+            key: lane.key.to_owned(),
+            model: lane.model.to_owned(),
+            protocol: lane.protocol.to_owned(),
+            no_v1: lane.no_v1.to_owned(),
+        }
+    }
+}
+
+impl Display for LaneSkeleton {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:?}, \"{}\" with Key …{} on \"{}\"{}",
+            self.protocol,
+            self.model,
+            key_to_string_censored(&self.key),
+            self.base_url,
+            if self.no_v1 { " (no /v1/)" } else { "" }
+        );
+        Ok(())
+    }
+}
+
+/// One upstream lane: a model on an API key on a provider, with its own limiter.
 #[derive(Debug)]
 pub struct Lane {
     pub provider: String,
@@ -141,6 +178,22 @@ impl Lane {
         self.limiter.lock().await.hits = hits;
         *self.cooldown_until.lock().await = old.cooldown_until.lock().await.to_owned();
     }
+
+    pub fn to_string_brief(&self) -> String {
+        format!(
+            "\"{}\" with Key …{} on \"{}\"",
+            self.model,
+            key_to_string_censored(&self.key),
+            self.provider
+        )
+    }
+}
+
+pub fn key_to_string_censored(key: &str) -> &str {
+    key.char_indices()
+        .nth_back(3)
+        .map(|(i, _)| &key[i..])
+        .unwrap_or(key)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -181,6 +234,7 @@ pub fn lane_specs(sc: &StoredConfig) -> Vec<LaneSpec> {
     specs
 }
 
+#[derive(Debug)]
 pub struct Pool {
     lanes: Vec<Lane>,
     window: Duration,

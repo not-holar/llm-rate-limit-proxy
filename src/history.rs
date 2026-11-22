@@ -19,6 +19,7 @@ pub struct Snapshot {
     pub total: u64,
 }
 
+#[derive(Debug)]
 pub struct History {
     path: Option<PathBuf>,
     /// Atomic so a settings change takes effect on the next snapshot. Every
