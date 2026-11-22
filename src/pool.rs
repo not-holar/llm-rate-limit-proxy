@@ -92,6 +92,18 @@ impl From<&Lane> for LaneSkeleton {
     }
 }
 
+impl From<&&Lane> for LaneSkeleton {
+    fn from(&lane: &&Lane) -> Self {
+        LaneSkeleton {
+            base_url: lane.base_url.to_owned(),
+            key: lane.key.to_owned(),
+            model: lane.model.to_owned(),
+            protocol: lane.protocol.to_owned(),
+            no_v1: lane.no_v1.to_owned(),
+        }
+    }
+}
+
 impl Display for LaneSkeleton {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -102,8 +114,7 @@ impl Display for LaneSkeleton {
             key_to_string_censored(&self.key),
             self.base_url,
             if self.no_v1 { " (no /v1/)" } else { "" }
-        );
-        Ok(())
+        )
     }
 }
 

@@ -140,7 +140,7 @@ async fn proxy_rejects_missing_key() {
 async fn fails_over_from_bad_key_to_good_key() {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Provider, ProviderKey, Role, StoredConfig, User, STORE_VERSION,
+        Provider, ProviderKey, Role, STORE_VERSION, StoredConfig, User,
     };
 
     let mock = support::start_failover_mock("bad-key").await;
@@ -210,7 +210,7 @@ async fn served_by(s: &Server, secret: &str, body: String) -> String {
 async fn a_conversation_keeps_one_key_as_its_transcript_grows() {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Provider, ProviderKey, Role, StoredConfig, User, STORE_VERSION,
+        Provider, ProviderKey, Role, STORE_VERSION, StoredConfig, User,
     };
 
     let mock = support::start_key_reporting_mock().await;
@@ -270,7 +270,7 @@ async fn a_conversation_keeps_one_key_as_its_transcript_grows() {
 async fn a_rate_limited_key_is_benched_so_the_next_request_skips_it() {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Provider, ProviderKey, Role, StoredConfig, User, STORE_VERSION,
+        Provider, ProviderKey, Role, STORE_VERSION, StoredConfig, User,
     };
     use std::sync::atomic::Ordering;
 
@@ -329,7 +329,7 @@ async fn a_rate_limited_key_is_benched_so_the_next_request_skips_it() {
 async fn requests_past_the_concurrency_cap_are_shed_with_retry_after() {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Provider, ProviderKey, Role, Settings, StoredConfig, User, STORE_VERSION,
+        Provider, ProviderKey, Role, STORE_VERSION, Settings, StoredConfig, User,
     };
 
     let mock = support::start_slow_mock(Duration::from_secs(2)).await;
@@ -399,7 +399,7 @@ async fn requests_past_the_concurrency_cap_are_shed_with_retry_after() {
 async fn pressure_on_a_model_is_detected_across_keys_and_reported() {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Provider, ProviderKey, Role, StoredConfig, User, STORE_VERSION,
+        Provider, ProviderKey, Role, STORE_VERSION, StoredConfig, User,
     };
 
     // Every key is rebuffed, so failing over cannot help — the signature of a
@@ -459,7 +459,7 @@ async fn pressure_on_a_model_is_detected_across_keys_and_reported() {
 async fn the_catalog_is_cached_and_lists_aliases_alongside_real_models() {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Alias, AliasTarget, Provider, ProviderKey, Role, StoredConfig, User, STORE_VERSION,
+        Alias, AliasTarget, Provider, ProviderKey, Role, STORE_VERSION, StoredConfig, User,
     };
     use std::sync::atomic::Ordering;
 
@@ -984,7 +984,7 @@ async fn streaming_request_gets_heartbeat_and_body() {
 async fn virtual_model_falls_back_across_providers() {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Alias, AliasTarget, Provider, ProviderKey, Role, StoredConfig, User, STORE_VERSION,
+        Alias, AliasTarget, Provider, ProviderKey, Role, STORE_VERSION, StoredConfig, User,
     };
 
     let mock_a = support::start_failover_mock("pa-key").await; // 429s provider A's key
@@ -1428,11 +1428,12 @@ async fn prometheus_can_scrape_metrics_with_credentials() {
         .await
         .unwrap();
     assert_eq!(good.status(), 200);
-    assert!(good
-        .text()
-        .await
-        .unwrap()
-        .contains("llm_rate_limit_proxy_requests_total"));
+    assert!(
+        good.text()
+            .await
+            .unwrap()
+            .contains("llm_rate_limit_proxy_requests_total")
+    );
 
     let wrong = anon
         .get(format!("{}/metrics", s.base_url))
@@ -1556,7 +1557,7 @@ async fn refusals_are_counted() {
 async fn a_source_allowlist_refuses_everyone_else_but_never_loopback() {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Provider, ProviderKey, Role, Settings, StoredConfig, User, STORE_VERSION,
+        Provider, ProviderKey, Role, STORE_VERSION, Settings, StoredConfig, User,
     };
 
     let mock = support::start_mock_upstream().await;
@@ -1669,7 +1670,7 @@ async fn an_unparseable_allow_rule_is_refused() {
 async fn anthropic_and_openai(anthropic_url: &str, openai_url: &str) -> (Server, String) {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Protocol, Provider, ProviderKey, Role, StoredConfig, User, STORE_VERSION,
+        Protocol, Provider, ProviderKey, Role, STORE_VERSION, StoredConfig, User,
     };
 
     let (client_secret, client_rec) = new_client_key("test", "admin");
@@ -1921,7 +1922,7 @@ async fn anthropic_token_counts_are_recorded() {
 async fn an_anthropic_request_is_refused_when_no_anthropic_provider_exists() {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Protocol, Provider, ProviderKey, Role, StoredConfig, User, STORE_VERSION,
+        Protocol, Provider, ProviderKey, Role, STORE_VERSION, StoredConfig, User,
     };
 
     let openai = support::start_echo_mock().await;
