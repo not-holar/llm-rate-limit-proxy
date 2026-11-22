@@ -15,6 +15,7 @@ use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{OriginalUri, State};
 use axum::http;
+use axum::http::HeaderValue;
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::BufMut;
@@ -60,9 +61,10 @@ async fn with_deadline<F: std::future::Future>(
     fut: F,
 ) -> Option<F::Output> {
     match deadline {
-        Some(d) => {
-            let rem = d.saturating_duration_since(Instant::now());
-            tokio::time::timeout(rem, fut).await.ok()
+        Some(i) => {
+            let remaining = i.saturating_duration_since(Instant::now());
+
+            tokio::time::timeout(remaining, fut).await.ok()
         }
         None => Some(fut.await),
     }
@@ -251,14 +253,14 @@ async fn record(
         lane.as_ref()
             .map(|lane| key_to_string_censored(&lane.key))
             .unwrap_or_default(),
-        path,
         virtual_model,
         lane.as_ref()
             .map(|x| format!(" -> \"{}\"", x.model))
             .unwrap_or_default(),
         client,
-        started
-            .checked_duration_since(Instant::now())
+        path,
+        Instant::now()
+            .checked_duration_since(started)
             .map(|x| humantime::format_duration(x).to_string())
             .unwrap_or("None".to_string())
     );
@@ -724,7 +726,7 @@ pub async fn handle(
 
         tokio::spawn(async move {
             let _active_guard = state.metrics.track_active();
-            let _ = (_active_guard, _inflight_guard); // move them here so that they don't stop counting prematurely
+            let _inflight_guard = _inflight_guard; // move them here so that they don't stop counting prematurely
 
             let sse = match with_deadline(deadline, handle_core(core_args)).await {
                 None => {
@@ -752,7 +754,24 @@ pub async fn handle(
 
                 deadline_exceeded()
             }
-            Some((headers, body)) => (StatusCode::OK, headers, body).into_response(),
+            Some((headers, body)) => {
+                let mut response = Response::builder().status(StatusCode::OK);
+
+                // for (key, value) in headers.iter().flat_map(|x| x.iter()) {
+                //     response = response.header(key, value);
+                // }
+
+                if let Some(headers) = headers
+                    && let Some(content_type) = headers.get(reqwest::header::CONTENT_TYPE)
+                    && let Ok(content_type) = HeaderValue::from_bytes(content_type.as_bytes())
+                {
+                    response = response.header(reqwest::header::CONTENT_TYPE, content_type)
+                }
+
+                response
+                    .body(Body::from(body))
+                    .expect("Failed to construct buffered response")
+            }
         }
     }
 }
@@ -1176,8 +1195,24 @@ async fn handle_core(
                     .unwrap_or(DEFAULT_BENCH_ON_ERROR);
 
                 if is_retryable(status.into()) {
-                    // Bench the lane on retryable .
+                    // Bench the lane on retryable.
                     bench_lane(&state, lane, status.into(), Some(cooldown)).await;
+
+                    if status == StatusCode::SERVICE_UNAVAILABLE {
+                        // if the model is currently overloaded, bench all other lanes with
+                        // the same model and provider
+                        for matching_lane in pool
+                            .lanes()
+                            .iter()
+                            // do not bench the exact same lane we're on (and already benched a couple of lines above) again
+                            .filter(|&x| !core::ptr::eq(x, lane))
+                            // no need to bench fully excluded lanes
+                            .filter(|&x| !excluded.contains(&x.into()))
+                            .filter(|&x| x.model == lane.model && x.provider == lane.provider)
+                        {
+                            bench_lane(&state, matching_lane, status.into(), Some(cooldown)).await;
+                        }
+                    }
                 } else {
                     // On unrecoverable statuses, take the lane completely out of rotation
                     let skeleton = lane.into();
@@ -1510,7 +1545,7 @@ fn sse_error(code: u16) -> Result<Bytes, std::io::Error> {
 //         if let Some(time) = cooldown_until.and_then(|t| t.checked_add(Duration::from_secs(1))) {
 //             println!(
 //                 "\n💤 Sleeping for {} until the closest model-key-provider combination ({}) is available again",
-//                 time.checked_duration_since(Instant::now())
+//                 Instant::now().checked_duration_since(time)
 //                     .map(|x| humantime::format_duration(x).to_string().as_str())
 //                     .unwrap_or("None"),
 //                 lane.to_string_brief()
