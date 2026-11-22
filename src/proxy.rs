@@ -1545,7 +1545,7 @@ fn sse_error(code: u16) -> Result<Bytes, std::io::Error> {
 //         if let Some(time) = cooldown_until.and_then(|t| t.checked_add(Duration::from_secs(1))) {
 //             println!(
 //                 "\n💤 Sleeping for {} until the closest model-key-provider combination ({}) is available again",
-//                 Instant::now().checked_duration_since(time)
+//                 time.checked_duration_since(Instant::now())
 //                     .map(|x| humantime::format_duration(x).to_string().as_str())
 //                     .unwrap_or("None"),
 //                 lane.to_string_brief()
