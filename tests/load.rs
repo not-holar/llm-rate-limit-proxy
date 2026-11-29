@@ -1,9 +1,9 @@
 mod support;
 
-use std::sync::atomic::Ordering;
-use std::time::Duration;
+use core::sync::atomic::Ordering;
+use core::time::Duration;
 
-use support::{start_enforcing_mock, Server};
+use support::{Server, start_enforcing_mock};
 
 /// The Phase 1 gate: 100 concurrent clients hammer the proxy while a mock upstream
 /// strictly enforces the per-key rate window. If pacing is correct, every request

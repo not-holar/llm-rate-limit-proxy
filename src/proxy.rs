@@ -3,13 +3,15 @@
 //! model, forwarding, and failing over on retryable errors. Buffered and streaming
 //! (SSE, with heartbeats) responses share the same planning + failover logic.
 
-use std::cell::LazyCell;
-use std::cell::OnceCell;
+use alloc::sync::Arc;
+use core::cell::LazyCell;
+use core::cell::OnceCell;
+use core::hash::{Hash, Hasher};
+use core::sync::atomic::{AtomicUsize, Ordering};
+use core::time::Duration;
 use std::collections::HashSet;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::hash::DefaultHasher;
+use std::time::Instant;
 
 use axum::Json;
 use axum::body::{Body, Bytes};
@@ -26,11 +28,12 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use crate::config::{Alias, Protocol};
 use crate::dispatch::Permit;
+use crate::erase_eprint;
+use crate::erase_eprintln;
 use crate::pool::Lane;
 use crate::pool::LaneSkeleton;
 use crate::pool::key_to_string_censored;
 use crate::{AppState, auth, models};
-use crate::{erase_eprintln, erase_print, erase_println, print_flush};
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 
@@ -63,7 +66,7 @@ fn parse_deadline(headers: &HeaderMap) -> Option<Instant> {
 }
 
 /// Run `fut` unless the deadline elapses first; `None` means the deadline hit.
-async fn with_deadline<F: std::future::Future>(
+async fn with_deadline<F: core::future::Future>(
     deadline: Option<Instant>,
     fut: F,
 ) -> Option<F::Output> {
@@ -137,6 +140,9 @@ const fn is_retryable(status: u16) -> bool {
 /// what the caller meant, and being tolerant here costs a user nothing while
 /// saving them an afternoon.
 fn normalize_path(path_query: &str) -> String {
+    if path_query.is_empty() {
+        return String::new();
+    }
     if path_query.starts_with("/v1") && !path_query.starts_with("/v1/") {
         return path_query.to_string();
     }
@@ -249,19 +255,17 @@ async fn record(
     // Which key carried it. For a key-rotation proxy this is the one field that
     // answers "is rotation actually spreading load", and its absence hides a
     // pool quietly collapsing onto one key.
-    println!(
+    erase_eprintln!(
         "📨  Status: {status}{}   API key: {}   Model: \"{virtual_model}\"{}   Client: {client}   Path: {path} ({})",
         if status == 200 { "💚" } else { "" },
         lane.as_ref()
-            .map(|lane| key_to_string_censored(&lane.key))
-            .unwrap_or_default(),
+            .map_or_default(|lane| key_to_string_censored(&lane.key)),
         lane.as_ref()
-            .map(|x| format!(" -> \"{}\"", x.model))
-            .unwrap_or_default(),
+            .map_or_default(|x| format!(" -> \"{}\"", x.model)),
         Instant::now()
             .checked_duration_since(started)
-            .map(|x| humantime::format_duration(x).to_string())
-            .unwrap_or("None".to_string())
+            .map_or("None".to_string(), |x| humantime::format_duration(x)
+                .to_string())
     );
 }
 
@@ -282,7 +286,7 @@ async fn bench_lane(
     // Retries are invisible in the access log, which only records how a
     // request finally ended. Without this line an operator can see that the
     // governor engaged but has no way to count the pushback behind it.
-    println!(
+    erase_eprintln!(
         "  ✋ Benched {lane} for {duration}   Status: {status}",
         lane = lane.to_string_brief(),
         duration = humantime::format_duration(cooldown),
@@ -530,6 +534,12 @@ async fn fetch_catalog(
 
 // --- Entry point -------------------------------------------------------------
 
+/// Proxy handler entry point for incoming requests.
+///
+/// # Panics
+///
+/// Panics if constructing the response body fails.
+#[allow(clippy::too_many_lines)]
 pub async fn handle(
     State(state): State<Arc<AppState>>,
     method: Method,
@@ -581,14 +591,17 @@ pub async fn handle(
     // walk it more than once, so a flood must be turned away before that cost is
     // paid. The guard rides the whole request and frees its slot on drop.
     let max_inflight = { state.store.lock().await.settings.max_inflight };
-    let Some(_inflight_guard) = try_admit(&state.inflight, max_inflight) else {
+    let Some(inflight_guard) = try_admit(&state.inflight, max_inflight) else {
         state.metrics.record_event("shed").await;
         return overloaded();
     };
 
     // Common request shape for both paths.
     let deadline = parse_deadline(&headers);
-    let path_query = normalize_path(uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/v1"));
+    let path_query = normalize_path(
+        uri.path_and_query()
+            .map_or("/v1", axum::http::uri::PathAndQuery::as_str),
+    );
     let aliases = { state.store.lock().await.aliases.clone() };
 
     // Catalog requests are answered locally rather than forwarded. Forwarding
@@ -665,15 +678,21 @@ pub async fn handle(
         let n = |k: &str| {
             v.get(k)
                 .and_then(|x| x.as_array())
-                .map(|a| a.len() as u64)
-                .unwrap_or(0)
+                .map_or(0, |a| a.len() as u64)
         };
         let temp_x100 = v
             .get("temperature")
-            .and_then(|t| t.as_f64())
-            .map(|t| (t * 100.0) as u64)
+            .and_then(serde_json::Value::as_f64)
+            .map_or(0, |t| {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                {
+                    (t * 100.0) as u64
+                }
+            });
+        let max_tok = v
+            .get("max_tokens")
+            .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
-        let max_tok = v.get("max_tokens").and_then(|t| t.as_u64()).unwrap_or(0);
         state
             .metrics
             .record_shape(&client, n("messages"), n("tools"), max_tok, temp_x100)
@@ -684,15 +703,15 @@ pub async fn handle(
     state.metrics.record_stream_mix(client_is_sse);
 
     let core_args = HandleCoreArgs {
-        state: state.to_owned(),
+        state: state.clone(),
         request_method: method,
         request_headers: headers,
         request_body: body,
-        path: path_query.to_owned(),
-        virtual_model: model_label.to_owned(),
+        path: path_query.clone(),
+        virtual_model: model_label.clone(),
         client_is_sse,
         session,
-        client: client.to_owned(),
+        client: client.clone(),
         request_started: t0,
     };
 
@@ -719,7 +738,7 @@ pub async fn handle(
 
         tokio::spawn(async move {
             let _active_guard = state.metrics.track_active();
-            let _inflight_guard = _inflight_guard; // move them here so that they don't stop counting prematurely
+            let _inflight_guard = inflight_guard; // move them here so that they don't stop counting prematurely
 
             let sse = match with_deadline(deadline, handle_core(core_args)).await {
                 None => {
@@ -728,10 +747,10 @@ pub async fn handle(
 
                     sse_error(StatusCode::GATEWAY_TIMEOUT.into())
                 }
-                Some((_, full_sse_history)) => Ok(full_sse_history),
+                Some((_, full_sse_history)) => full_sse_history,
             };
 
-            let _ = tx.send(sse).await;
+            let _ = tx.send(Ok(sse)).await;
 
             heartbeat_task.abort();
         });
@@ -758,7 +777,7 @@ pub async fn handle(
                     && let Some(content_type) = headers.get(reqwest::header::CONTENT_TYPE)
                     && let Ok(content_type) = HeaderValue::from_bytes(content_type.as_bytes())
                 {
-                    response = response.header(reqwest::header::CONTENT_TYPE, content_type)
+                    response = response.header(reqwest::header::CONTENT_TYPE, content_type);
                 }
 
                 response
@@ -783,6 +802,7 @@ struct HandleCoreArgs {
     request_started: Instant,
 }
 
+#[allow(clippy::too_many_lines)]
 async fn handle_core(
     HandleCoreArgs {
         state,
@@ -811,7 +831,7 @@ async fn handle_core(
         })
         .collect();
 
-    let mut excluded: HashSet<LaneSkeleton> = Default::default();
+    let mut excluded: HashSet<LaneSkeleton> = HashSet::default();
 
     'attempt: loop {
         tokio::task::yield_now().await;
@@ -833,20 +853,20 @@ async fn handle_core(
         };
 
         if let Some(time) = cooldown_until.and_then(|t| t.checked_add(Duration::from_secs(1))) {
-            println!(
+            erase_eprintln!(
                 "\n💤 Sleeping for {} until the closest model-key-provider combination ({}) is available again",
                 time.checked_duration_since(Instant::now())
-                    .map(|x| humantime::format_duration(x).to_string())
-                    .unwrap_or("None".to_string()),
+                    .map_or("None".to_string(), |x| humantime::format_duration(x)
+                        .to_string()),
                 lane.to_string_brief()
             );
 
             tokio::time::sleep_until(time.into()).await;
-            println!("☕☀️ Done sleeping");
+            erase_eprintln!("☕☀️ Done sleeping");
         }
 
-        println!("\n");
-        print_flush!("Waiting for rate_slot");
+        erase_eprintln!("\n");
+        erase_eprint!("Waiting for rate_slot");
 
         let queued_at = Instant::now();
         let rate_slot = state
@@ -856,7 +876,7 @@ async fn handle_core(
         // Distinguishes "our pool is the bottleneck" from "the provider is
         // slow" — end to end they look identical.
 
-        erase_print!("Checking permit");
+        erase_eprint!("Checking permit");
 
         let Some(permit) = rate_slot else {
             continue 'attempt; // no eligible lane for this target
@@ -864,22 +884,20 @@ async fn handle_core(
 
         state
             .metrics
-            .record_queue_wait(
-                Instant::now()
-                    .saturating_duration_since(queued_at)
-                    .as_millis() as u64,
-            )
+            .record_queue_wait(Instant::now().saturating_duration_since(queued_at))
             .await;
 
-        erase_println!("Trying {}", lane.to_string_brief());
+        erase_eprintln!("Trying {}", lane.to_string_brief());
 
         let out_body = rewrite_model(&request_body, Some(lane.model.as_str()));
         let upstream_at = Instant::now();
 
-        erase_print!("Sending request upstream");
+        erase_eprint!("Sending request upstream");
 
-        let Some(upstream) = with_deadline(
-            upstream_at.checked_add(Duration::from_mins(7)),
+        let deadline = upstream_at.checked_add(Duration::from_mins(15));
+
+        let upstream = with_deadline(
+            deadline,
             build_request(
                 &state,
                 &permit,
@@ -890,24 +908,39 @@ async fn handle_core(
             )
             .send(),
         )
-        .await
-        else {
-            bench_lane(
-                &state,
-                lane,
-                StatusCode::GATEWAY_TIMEOUT,
-                Some(DEFAULT_BENCH_ON_ERROR),
-            )
-            .await;
+        .await;
 
+        let elapsed = Instant::now().saturating_duration_since(upstream_at);
+
+        if elapsed.as_secs() > 7 * 60 {
+            let cooldown = elapsed.saturating_mul(2);
+
+            state.metrics.record_event("deadline").await;
+
+            for matching_lane in pool
+                .lanes()
+                .iter()
+                // no need to bench fully excluded lanes
+                .filter(|&x| !excluded.contains(&x.into()))
+                .filter(|&x| x.model == lane.model && x.provider == lane.provider)
+            {
+                bench_lane(
+                    &state,
+                    matching_lane,
+                    StatusCode::GATEWAY_TIMEOUT,
+                    Some(cooldown),
+                )
+                .await;
+            }
+        }
+
+        let Some(upstream) = upstream else {
             continue 'attempt;
         };
 
         let upstream = match upstream {
             Ok(response) => response,
             Err(e) => {
-                erase_print!();
-
                 bench_lane(
                     &state,
                     lane,
@@ -916,7 +949,7 @@ async fn handle_core(
                 )
                 .await;
 
-                eprintln!("⚠️ Hit an error: {}", e);
+                erase_eprintln!("⚠️ Hit an error: {e}");
                 continue 'attempt;
             }
         };
@@ -930,7 +963,7 @@ async fn handle_core(
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|ct| ct.trim().starts_with("text/event-stream"));
 
-        erase_print!(
+        erase_eprint!(
             "Got response. Status: {status}. Starting {} path",
             if upstream_is_sse { "SSE" } else { "Buffered" },
         );
@@ -952,9 +985,9 @@ async fn handle_core(
                 .bytes_stream()
                 .timeout(Duration::from_mins(2))
                 .inspect_err(|_| {
-                    erase_eprintln!("SSE stream went dry (no activity/heartbeats for 2 minutes)")
+                    erase_eprintln!("SSE stream went dry (no activity/heartbeats for 2 minutes)");
                 })
-                .map_while(|x| x.ok());
+                .map_while(core::result::Result::ok);
             tokio::pin!(raw_sse_stream);
 
             let first_token_time = OnceCell::new();
@@ -986,7 +1019,7 @@ async fn handle_core(
                         if let Some(retry) = event.retry {
                             last_retry_after = Duration::from_millis(retry);
                         }
-                        if let Some(data) = event.data.to_owned() {
+                        if let Some(data) = event.data.clone() {
                             let maybe_json = LazyCell::new(|| {
                                 serde_json::from_str::<serde_json::Value>(&data).ok()
                             });
@@ -998,7 +1031,7 @@ async fn handle_core(
                                 This should never happen.",
                             ));
 
-                            erase_print!("Received and stored {} SSE bytes total", buffer.len(),);
+                            erase_eprint!("Received and stored {} SSE bytes total", buffer.len());
 
                             // API signaled that we're successfully done
                             if (lane.protocol == Protocol::OpenAi && data == "[Done]")
@@ -1044,26 +1077,35 @@ async fn handle_core(
             }
         // boilerplate for the buffered path
         } else {
-            let Some(payload) = with_deadline(
-                upstream_at.checked_add(Duration::from_mins(7)),
-                upstream.bytes(),
-            )
-            .await
-            else {
-                erase_print!();
+            let payload = with_deadline(deadline, upstream.bytes()).await;
 
-                bench_lane(
-                    &state,
-                    lane,
-                    StatusCode::GATEWAY_TIMEOUT,
-                    Some(DEFAULT_BENCH_ON_ERROR),
-                )
-                .await;
+            let elapsed = Instant::now().saturating_duration_since(upstream_at);
 
+            if elapsed.as_secs() > 7 * 60 {
+                let cooldown = elapsed.saturating_mul(2);
+
+                state.metrics.record_event("deadline").await;
+
+                for matching_lane in pool
+                    .lanes()
+                    .iter()
+                    // no need to bench fully excluded lanes
+                    .filter(|&x| !excluded.contains(&x.into()))
+                    .filter(|&x| x.model == lane.model && x.provider == lane.provider)
+                {
+                    bench_lane(
+                        &state,
+                        matching_lane,
+                        StatusCode::GATEWAY_TIMEOUT,
+                        Some(cooldown),
+                    )
+                    .await;
+                }
+            }
+
+            let Some(payload) = payload else {
                 continue 'attempt;
             };
-
-            erase_print!();
 
             match payload {
                 Ok(payload) => {
@@ -1072,7 +1114,7 @@ async fn handle_core(
                     if let Ok(parsed_payload) = maybe_json {
                         if status == Some(StatusCode::OK) {
                             if is_empty_completion(&parsed_payload) {
-                                eprintln!("⚠️ Empty completion");
+                                erase_eprintln!("⚠️ Empty completion");
 
                                 bench_lane(
                                     &state,
@@ -1111,7 +1153,7 @@ async fn handle_core(
                         }
                     } else {
                         if status == Some(StatusCode::OK) {
-                            eprintln!(
+                            erase_eprintln!(
                                 "Upstream's response StatusCode is OK(200), but \
                                 the payload isn't valid JSON:\n{payload:?}",
                             );
@@ -1120,14 +1162,12 @@ async fn handle_core(
                     }
                 }
                 Err(err) => {
-                    eprintln!("Couldn't load response payload:\n{err:?}",);
+                    erase_eprintln!("Couldn't load response payload:\n{err:?}");
 
                     Err(None)
                 }
             }
         };
-
-        erase_print!();
 
         // now we make decisions based on the path-unified data
 
@@ -1163,14 +1203,16 @@ async fn handle_core(
                 .await;
 
                 if client_is_sse != upstream_is_sse {
-                    eprintln!(
+                    erase_eprintln!(
                         "⚠️ client_is_sse ({client_is_sse}) does not match upstream_is_sse \
                         ({upstream_is_sse}). This will most likely cause issues."
                     );
-                    if !client_is_sse {
-                        eprintln!("This is upstream's fault as the client didn't request SSE.");
+                    if client_is_sse {
+                        erase_eprintln!("Consider disabling streaming mode in your client.");
                     } else {
-                        eprintln!("Consider disabling streaming mode in your client.");
+                        erase_eprintln!(
+                            "This is upstream's fault as the client didn't request SSE."
+                        );
                     }
                 }
 
@@ -1261,9 +1303,8 @@ async fn handle_core(
                 } else {
                     // On unrecoverable statuses, take the lane completely out of rotation
                     let skeleton = lane.into();
-                    println!(
-                        "🚫 Lane ({}) added to the exclude list, Status {status}",
-                        skeleton
+                    erase_eprintln!(
+                        "🚫 Lane ({skeleton}) added to the exclude list, Status {status}"
                     );
                     excluded.insert(skeleton);
                 }
@@ -1272,8 +1313,6 @@ async fn handle_core(
                     .governor
                     .note_rebuff(&lane.model, permit.lane_idx, Instant::now())
                     .await;
-
-                continue 'attempt;
             }
         }
 
@@ -1285,7 +1324,7 @@ async fn handle_core(
         // {
         //     bench_lane(&state, lane, 502, Some(DEFAULT_BENCH_ON_ERROR)).await;
 
-        //     println!("⚠️ Empty completion");
+        //     erase_eprintln!("⚠️ Empty completion");
         //     continue 'attempt;
         // }
     }
@@ -1352,7 +1391,7 @@ fn is_empty_completion(v: &serde_json::Value) -> bool {
     v.get("object").and_then(|o| o.as_str()) == Some("chat.completion")
         && v.get("choices")
             .and_then(|c| c.as_array())
-            .is_some_and(|c| c.is_empty())
+            .is_some_and(alloc::vec::Vec::is_empty)
 }
 
 // /// Relay a buffered upstream response back to the client, recording token usage
@@ -1489,10 +1528,10 @@ fn wants_stream(body: &serde_json::Value) -> bool {
 const HEARTBEAT_FRAME: Result<Bytes, std::io::Error> =
     Ok(Bytes::from_static(": 💓\n\n".as_bytes()));
 
-fn sse_error(code: u16) -> Result<Bytes, std::io::Error> {
-    Ok(Bytes::from(format!(
+fn sse_error(code: u16) -> Bytes {
+    Bytes::from(format!(
         "event: error\ndata: {{\"error\":{{\"code\":\"{code}\"}}}}\n\n"
-    )))
+    ))
 }
 
 // /// Acquire a slot for `provider` while emitting heartbeats so the committed stream
@@ -1588,7 +1627,7 @@ fn sse_error(code: u16) -> Result<Bytes, std::io::Error> {
 //         };
 
 //         if let Some(time) = cooldown_until.and_then(|t| t.checked_add(Duration::from_secs(1))) {
-//             println!(
+//             erase_eprintln!(
 //                 "\n💤 Sleeping for {} until the closest model-key-provider combination ({}) is available again",
 //                 time.checked_duration_since(Instant::now())
 //                     .map(|x| humantime::format_duration(x).to_string().as_str())
@@ -1597,7 +1636,7 @@ fn sse_error(code: u16) -> Result<Bytes, std::io::Error> {
 //             );
 
 //             tokio::time::sleep_until(time.into()).await;
-//             println!("☕☀️ Done sleeping");
+//             erase_eprintln!("☕☀️ Done sleeping");
 //         }
 
 //         print!("\nrs");
@@ -1629,7 +1668,7 @@ fn sse_error(code: u16) -> Result<Bytes, std::io::Error> {
 //             // so a silent wait here would look like a hung stream to the client.
 //             let step_model = step.model.as_deref().unwrap_or(&model);
 
-//             println!("Trying model {step_model}.");
+//             erase_eprintln!("Trying model {step_model}.");
 
 //             let beat = || tx.try_send(heartbeat_frame()).is_ok() || !tx.is_closed();
 
@@ -1806,7 +1845,7 @@ fn sse_error(code: u16) -> Result<Bytes, std::io::Error> {
 //             }
 //         }
 
-//         println!("Ran out of steps. Starting over in 61 seconds.");
+//         erase_eprintln!("Ran out of steps. Starting over in 61 seconds.");
 //         tokio::time::sleep(Duration::from_secs(61)).await;
 //     }
 //     // record(
@@ -1821,7 +1860,7 @@ fn sse_error(code: u16) -> Result<Bytes, std::io::Error> {
 //     //         started: t0,
 //     //     },
 //     // );
-//     // println!("no provider lane available for the requested model");
+//     // erase_eprintln!("no provider lane available for the requested model");
 //     // let _ = tx.send(sse_error("no_capacity")).await;
 // }
 

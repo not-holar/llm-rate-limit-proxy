@@ -3,7 +3,7 @@
 //! retention window are pruned on each append.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
@@ -32,11 +32,12 @@ pub struct History {
 impl History {
     /// Load prior snapshots from `path` (if any) and set retention (`0` days = keep
     /// forever).
+    #[must_use]
     pub fn load(path: Option<PathBuf>, retention_days: u32) -> Self {
         let retention_secs = if retention_days == 0 {
             u64::MAX
         } else {
-            retention_days as u64 * 86_400
+            u64::from(retention_days) * 86_400
         };
         let mut snapshots = Vec::new();
         if let Some(p) = &path
@@ -61,7 +62,7 @@ impl History {
         let secs = if days == 0 {
             u64::MAX
         } else {
-            days as u64 * 86_400
+            u64::from(days) * 86_400
         };
         self.retention_secs.store(secs, Ordering::Relaxed);
     }

@@ -14,10 +14,13 @@
 //! knowledge of the provider's error wording, so it keeps working when that
 //! wording changes and works across providers that phrase it differently.
 
+use alloc::sync::Arc;
+use core::time::Duration;
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tokio::sync::Mutex;
+
+use crate::erase_eprintln;
 
 /// Rebuffs older than this are no longer evidence of anything current.
 const EVIDENCE_WINDOW: Duration = Duration::from_secs(10);
@@ -29,7 +32,7 @@ const KEYS_TO_INDICT: usize = 2;
 /// A governed model with no rebuff for this long returns to ungoverned. The
 /// provider's worker pool is shared infrastructure, so the real ceiling moves
 /// with other tenants' load and a cap we picked minutes ago is stale.
-const DISSOLVE_AFTER: Duration = Duration::from_secs(10 * 60);
+const DISSOLVE_AFTER: Duration = Duration::from_mins(10);
 
 /// Minimum gap between two cuts. One episode of pressure produces a burst of
 /// rebuffs — every request already in flight fails at once — and halving on each
@@ -138,7 +141,7 @@ impl Governor {
                 // The one moment worth announcing: from here requests wait on a
                 // gate that consumes no rate budget, so every rate figure will
                 // read low while the proxy is in fact working as hard as allowed.
-                println!(
+                erase_eprintln!(
                     "  governing {model} at {} concurrent ({} keys rebuffed, {} in flight)",
                     state.limit,
                     state.implicated_keys(),
@@ -397,9 +400,14 @@ mod tests {
         let g = governor();
         let now = Instant::now();
         let _held: Vec<_> = tokio_stream::iter(0..8)
-            .map(|_| admit(&g, "m", now))
+            .then(|_| admit(&g, "m", now))
             .collect()
             .await;
+        // Set initial limit so gate is binding (e.g. limit = 8)
+        {
+            let mut models = g.models.lock().await;
+            models.get_mut("m").unwrap().limit = 8;
+        }
         for lane in 0..8 {
             g.note_rebuff("m", lane, now).await;
         }
@@ -463,7 +471,7 @@ mod tests {
             let limit = g.limit("m", now).await.max(1);
             let held: Vec<_> = tokio_stream::iter(0..limit)
                 .then(async |_| admit(&g, "m", now).await)
-                .filter(|x| x.is_some())
+                .filter(Option::is_some)
                 .collect()
                 .await;
             g.note_rebuff("m", round * 2, now).await;

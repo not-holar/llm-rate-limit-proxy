@@ -3,10 +3,12 @@
 //! rolling window, matching a real provider's limiter rather than a burstable
 //! token bucket.
 
-use std::collections::VecDeque;
-use std::fmt::Display;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::time::{Duration, Instant};
+use alloc::collections::VecDeque;
+use core::fmt::Display;
+use core::hash::{Hash, Hasher};
+use core::time::Duration;
+use std::hash::DefaultHasher;
+use std::time::Instant;
 use tokio::sync::Mutex;
 
 use crate::config::{Protocol, StoredConfig};
@@ -28,6 +30,7 @@ pub struct SlidingWindow {
 }
 
 impl SlidingWindow {
+    #[must_use]
     pub fn new(limit: usize, window: Duration) -> Self {
         Self {
             limit,
@@ -56,6 +59,11 @@ impl SlidingWindow {
 
     /// Grant a slot at `now`, or report when the next slot frees.
     /// `Ok(())` records a hit and grants; `Err(retry_at)` means saturated.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(retry_at)` when the window is saturated, indicating the
+    /// earliest [`Instant`] at which the next slot will become available.
     pub fn try_acquire(&mut self, now: Instant) -> Result<(), Instant> {
         self.prune(now);
         if self.hits.len() < self.limit {
@@ -83,10 +91,10 @@ pub struct LaneSkeleton {
 impl From<&Lane> for LaneSkeleton {
     fn from(lane: &Lane) -> Self {
         LaneSkeleton {
-            base_url: lane.base_url.to_owned(),
-            key: lane.key.to_owned(),
-            model: lane.model.to_owned(),
-            protocol: lane.protocol.to_owned(),
+            base_url: lane.base_url.clone(),
+            key: lane.key.clone(),
+            model: lane.model.clone(),
+            protocol: lane.protocol,
             no_v1: lane.no_v1.to_owned(),
         }
     }
@@ -95,17 +103,17 @@ impl From<&Lane> for LaneSkeleton {
 impl From<&&Lane> for LaneSkeleton {
     fn from(&lane: &&Lane) -> Self {
         LaneSkeleton {
-            base_url: lane.base_url.to_owned(),
-            key: lane.key.to_owned(),
-            model: lane.model.to_owned(),
-            protocol: lane.protocol.to_owned(),
+            base_url: lane.base_url.clone(),
+            key: lane.key.clone(),
+            model: lane.model.clone(),
+            protocol: lane.protocol,
             no_v1: lane.no_v1.to_owned(),
         }
     }
 }
 
 impl Display for LaneSkeleton {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "{:?}, \"{}\" with Key …{} on \"{}\"{}",
@@ -172,6 +180,11 @@ impl Lane {
             .filter(|&until| until > now)
     }
 
+    /// Try to acquire a rate-limit slot on this lane at `now`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(retry_at)` when this lane's window is saturated.
     pub async fn try_acquire(&self, now: Instant) -> Result<(), Instant> {
         self.limiter.lock().await.try_acquire(now)
     }
@@ -185,9 +198,9 @@ impl Lane {
     /// not the limit, so a key whose rpm was just lowered is held to the new
     /// figure immediately rather than from the next window.
     async fn carry_from(&self, old: &Lane) {
-        let hits = old.limiter.lock().await.hits.to_owned();
+        let hits = old.limiter.lock().await.hits.clone();
         self.limiter.lock().await.hits = hits;
-        *self.cooldown_until.lock().await = old.cooldown_until.lock().await.to_owned();
+        *self.cooldown_until.lock().await = *old.cooldown_until.lock().await;
     }
 
     pub fn to_string_brief(&self) -> String {
@@ -200,11 +213,11 @@ impl Lane {
     }
 }
 
+#[must_use]
 pub fn key_to_string_censored(key: &str) -> &str {
     key.char_indices()
         .nth_back(3)
-        .map(|(i, _)| &key[i..])
-        .unwrap_or(key)
+        .map_or(key, |(i, _)| &key[i..])
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -219,9 +232,10 @@ pub struct LaneSpec {
 }
 
 /// Flatten every enabled, non-zero-rpm alias target model across all matching provider-key combinations into lane specs.
+#[must_use]
 pub fn lane_specs(sc: &StoredConfig) -> Vec<LaneSpec> {
     let mut specs = Vec::new();
-    for target in sc.aliases.iter().flat_map(|alias| alias.targets.to_owned()) {
+    for target in sc.aliases.iter().flat_map(|alias| alias.targets.clone()) {
         for provider in sc
             .providers
             .iter()
@@ -230,10 +244,10 @@ pub fn lane_specs(sc: &StoredConfig) -> Vec<LaneSpec> {
             for key in &provider.keys {
                 if key.enabled && key.rpm > 0 {
                     specs.push(LaneSpec {
-                        provider: provider.name.to_owned(),
-                        base_url: provider.base_url.to_owned(),
-                        key: key.key.to_owned(),
-                        model: target.model.to_owned(),
+                        provider: provider.name.clone(),
+                        base_url: provider.base_url.clone(),
+                        key: key.key.clone(),
+                        model: target.model.clone(),
                         rpm: key.rpm,
                         protocol: provider.protocol,
                         no_v1: provider.no_v1,
@@ -242,6 +256,7 @@ pub fn lane_specs(sc: &StoredConfig) -> Vec<LaneSpec> {
             }
         }
     }
+
     specs
 }
 
@@ -252,18 +267,21 @@ pub struct Pool {
 }
 
 impl Pool {
+    #[must_use]
     pub fn new(specs: Vec<LaneSpec>) -> Self {
         Self::for_provider_window(specs, PROVIDER_WINDOW)
     }
 
     /// Build lanes that enforce over the provider window *plus* the jitter margin,
     /// keeping the proxy strictly under the provider's real per-key limit.
+    #[must_use]
     pub fn for_provider_window(specs: Vec<LaneSpec>, provider_window: Duration) -> Self {
         Self::with_window(specs, provider_window + JITTER_MARGIN)
     }
 
     /// Build with an exact enforcement window (no margin) — tests use this to
     /// exercise pacing without waiting a real minute.
+    #[must_use]
     pub fn with_window(specs: Vec<LaneSpec>, window: Duration) -> Self {
         Self {
             lanes: specs.into_iter().map(|s| Lane::new(s, window)).collect(),
@@ -293,7 +311,7 @@ impl Pool {
             }
             lane
         }) {
-            lanes.push(lane.await)
+            lanes.push(lane.await);
         }
 
         Self {
@@ -302,23 +320,28 @@ impl Pool {
         }
     }
 
+    #[must_use]
     pub fn len(&self) -> usize {
         self.lanes.len()
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.lanes.is_empty()
     }
 
     /// Aggregate requests-per-minute the whole pool can sustain.
+    #[must_use]
     pub fn capacity_rpm(&self) -> usize {
         self.lanes.iter().map(|l| l.rpm).sum()
     }
 
+    #[must_use]
     pub fn rpms(&self) -> Vec<usize> {
         self.lanes.iter().map(|l| l.rpm).collect()
     }
 
+    #[must_use]
     pub fn lanes(&self) -> &[Lane] {
         &self.lanes
     }
@@ -335,6 +358,7 @@ impl Pool {
     ///
     /// Purely an optimization — correctness never depends on which key serves a
     /// request, so callers are free to spill elsewhere when this lane is full.
+    #[must_use]
     pub fn affinity_lane(&self, session: u64) -> Option<usize> {
         self.affinity_among(session, 0..self.lanes.len())
     }
@@ -360,7 +384,7 @@ impl Pool {
 }
 
 /// A hot-swappable pool handle: settings can replace the pool without a restart.
-pub type PoolHandle = std::sync::Arc<tokio::sync::RwLock<Pool>>;
+pub type PoolHandle = alloc::sync::Arc<tokio::sync::RwLock<Pool>>;
 
 #[cfg(test)]
 mod tests {
@@ -388,7 +412,7 @@ mod tests {
         Provider {
             name: name.into(),
             base_url: format!("http://{name}.test"),
-            protocol: Default::default(),
+            protocol: Protocol::default(),
             keys: vec![ProviderKey {
                 key: format!("{name}-key"),
                 enabled,
@@ -436,7 +460,7 @@ mod tests {
                 key: format!("key-{i}"),
                 model: format!("models/{i}"),
                 rpm: 40,
-                protocol: Default::default(),
+                protocol: Protocol::default(),
                 no_v1: false,
             })
             .collect()
@@ -451,9 +475,9 @@ mod tests {
     #[test]
     fn affinity_is_stable_for_the_same_session() {
         let pool = Pool::new(specs(5));
-        let first = pool.affinity_lane(0x00C0FFEE).unwrap();
+        let first = pool.affinity_lane(0x00C0_FFEE).unwrap();
         for _ in 0..10 {
-            assert_eq!(pool.affinity_lane(0x00C0FFEE), Some(first));
+            assert_eq!(pool.affinity_lane(0x00C0_FFEE), Some(first));
         }
     }
 

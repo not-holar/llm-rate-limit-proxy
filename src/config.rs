@@ -70,6 +70,7 @@ pub enum Role {
 }
 
 impl Role {
+    #[must_use]
     pub fn is_admin(self) -> bool {
         matches!(self, Role::Superuser | Role::Admin)
     }
@@ -83,7 +84,7 @@ pub struct Provider {
     pub base_url: String,
     #[serde(default)]
     pub keys: Vec<ProviderKey>,
-    /// Which wire protocol this upstream speaks. Defaults to OpenAI so a store
+    /// Which wire protocol this upstream speaks. Defaults to `OpenAI` so a store
     /// written before this field existed loads unchanged.
     #[serde(default)]
     pub protocol: Protocol,
@@ -113,6 +114,7 @@ pub enum Protocol {
 impl Protocol {
     /// The protocol a client is speaking, inferred from the route it called.
     /// Anthropic's surface is `/v1/messages`; everything else is OpenAI-shaped.
+    #[must_use]
     pub fn of_route(route: &str) -> Self {
         if route == "/v1/messages" || route.starts_with("/v1/messages/") {
             Protocol::Anthropic
@@ -230,6 +232,7 @@ impl Default for Settings {
 
 impl StoredConfig {
     /// The single superuser, if setup has run.
+    #[must_use]
     pub fn superuser(&self) -> Option<&User> {
         self.users.iter().find(|u| u.role == Role::Superuser)
     }
@@ -243,6 +246,7 @@ impl StoredConfig {
 /// client trains its users to write the base *with* `/v1`, so this is the
 /// mistake people actually make, and what comes back is a bare router 404
 /// ("404 page not found") that names nothing and points at nothing.
+#[must_use]
 pub fn normalize_base_url(raw: &str) -> String {
     // Applied until it stops changing. Each rule can expose input for another —
     // a trailing slash hides whitespace from the trim, and stripping "/v1" can
@@ -260,12 +264,18 @@ pub fn normalize_base_url(raw: &str) -> String {
     }
 }
 
+#[must_use]
 pub fn store_path(dir: &Path) -> PathBuf {
     dir.join("config.json")
 }
 
 /// Load the store. `Ok(None)` = fresh install (no store yet). `Err` = corrupt or
 /// written by a newer build — a hard boot error, never a silent reset.
+///
+/// # Errors
+///
+/// Returns an error if reading the store file fails (other than not found),
+/// if the JSON is corrupt, or if its schema version is newer than supported.
 pub fn load(dir: &Path) -> Result<Option<StoredConfig>, String> {
     let path = store_path(dir);
     let bytes = match std::fs::read(&path) {
@@ -286,6 +296,11 @@ pub fn load(dir: &Path) -> Result<Option<StoredConfig>, String> {
 
 /// Persist the store atomically (write temp → chmod 0600 → rename over target) so a
 /// crash mid-write can never leave a half-written or world-readable credential file.
+///
+/// # Errors
+///
+/// Returns an error if serializing the config, writing the temp file, setting
+/// permissions, or renaming the temp file into place fails.
 pub fn save(dir: &Path, sc: &StoredConfig) -> Result<(), String> {
     let path = store_path(dir);
     let tmp = path.with_extension("json.tmp");
@@ -316,7 +331,7 @@ mod tests {
             providers: vec![Provider {
                 name: "nim".into(),
                 base_url: "https://example.test".into(),
-                protocol: Default::default(),
+                protocol: Protocol::default(),
                 keys: vec![ProviderKey {
                     key: "k".into(),
                     enabled: true,

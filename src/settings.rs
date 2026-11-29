@@ -6,7 +6,7 @@
 //! the carryover would hand every key a fresh rate window on save, and a save is
 //! exactly what someone does while they are at capacity and adding keys.
 
-use std::sync::Arc;
+use alloc::sync::Arc;
 
 use axum::Extension;
 use axum::Json;
@@ -107,8 +107,7 @@ fn last4(secret: &str) -> String {
         .char_indices()
         .rev()
         .nth(3)
-        .map(|(i, _)| secret[i..].to_string())
-        .unwrap_or_else(|| secret.to_string())
+        .map_or_else(|| secret.to_string(), |(i, _)| secret[i..].to_string())
 }
 
 #[derive(Deserialize)]
@@ -221,7 +220,7 @@ pub enum ProviderAction {
         base_url: String,
         key: String,
         rpm: Option<usize>,
-        /// Which wire protocol this upstream speaks. Omitted means OpenAI, so
+        /// Which wire protocol this upstream speaks. Omitted means `OpenAI`, so
         /// existing callers keep working unchanged.
         #[serde(default)]
         protocol: config::Protocol,

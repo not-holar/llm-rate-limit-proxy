@@ -11,7 +11,7 @@
 //! request appears to come from the proxy. Treat it as a fence, not a lock — the
 //! client API key remains the thing that actually authorises a request.
 
-use std::net::IpAddr;
+use core::net::IpAddr;
 
 /// An allow rule: a bare address, or a CIDR block.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,6 +22,7 @@ pub struct Rule {
 }
 
 /// Parse `192.168.1.239`, `192.168.1.0/24`, or the v6 equivalents.
+#[must_use]
 pub fn parse_rule(s: &str) -> Option<Rule> {
     let s = s.trim();
     let (addr_part, bits) = match s.split_once('/') {
@@ -58,7 +59,7 @@ fn matches(rule: &Rule, peer: IpAddr) -> bool {
             IpAddr::V6(v6) => v6
                 .to_ipv4_mapped()
                 .is_some_and(|v4| matches(rule, IpAddr::V4(v4))),
-            _ => false,
+            IpAddr::V4(_) => false,
         },
     }
 }
@@ -70,6 +71,7 @@ fn matches(rule: &Rule, peer: IpAddr) -> bool {
 /// surprise. Loopback is always allowed regardless, so a host can always reach
 /// its own health probe and an operator can never lock themselves out of the
 /// machine they are sitting at.
+#[must_use]
 pub fn permitted(rules: &[Rule], peer: IpAddr) -> bool {
     if rules.is_empty() || peer.is_loopback() {
         return true;
@@ -149,7 +151,7 @@ mod tests {
         assert!(parse_rule("").is_none());
         // A list of only-bad rules parses to empty, which allows all — so the
         // caller must reject bad input rather than silently opening up.
-        assert!(rules(&["nonsense"]).is_empty());
+        assert_eq!(rules(&["nonsense"]), Vec::<Rule>::new());
     }
 
     #[test]

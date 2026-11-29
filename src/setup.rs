@@ -2,8 +2,8 @@
 //! superuser and the first provider key. Until that happens the data plane is
 //! closed and browsers are sent here; afterwards this surface is inert.
 
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use alloc::sync::Arc;
+use core::sync::atomic::Ordering;
 
 use axum::Form;
 use axum::extract::State;

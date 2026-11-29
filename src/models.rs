@@ -7,10 +7,11 @@
 //! aliases are real routable names that exist only here, so they belong in the
 //! catalog — otherwise a harness listing models never discovers them.
 
+use core::sync::atomic::{AtomicU64, Ordering};
+use core::time::Duration;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::{Value, json};
 
@@ -25,7 +26,7 @@ struct Entry {
 
 /// Context ceilings, learned from providers rather than configured.
 ///
-/// The OpenAI catalog format has no field for a context window, so every client
+/// The `OpenAI` catalog format has no field for a context window, so every client
 /// downstream of us is guessing at one — and a guess that is too high does not
 /// fail at startup, it fails deep into a long session. Providers state the real
 /// figure only when refusing a request that exceeded it, so that refusal is the
@@ -40,12 +41,21 @@ impl Limits {
     /// Smallest rather than latest because keys can land on differently
     /// configured deployments of the same model; publishing the roomier one
     /// would hand clients a number that fails against the tighter one.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal mutex is poisoned.
     pub fn learn(&self, model: &str, tokens: u64) {
         let mut m = self.0.lock().unwrap();
         let slot = m.entry(model.to_string()).or_insert(tokens);
         *slot = (*slot).min(tokens);
     }
 
+    /// Return the smallest recorded token ceiling for `model`, if known.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal mutex is poisoned.
     pub fn known(&self, model: &str) -> Option<u64> {
         self.0.lock().unwrap().get(model).copied()
     }
@@ -54,6 +64,10 @@ impl Limits {
     /// one. `/v1/props` is such an answer: it predates multi-model servers and
     /// carries no model parameter, so the only safe figure is the one that holds
     /// whichever model the caller goes on to use.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal mutex is poisoned.
     pub fn smallest(&self) -> Option<u64> {
         self.0.lock().unwrap().values().copied().min()
     }
@@ -68,6 +82,7 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    #[must_use]
     pub fn new(ttl: Duration) -> Self {
         Self {
             ttl_secs: AtomicU64::new(ttl.as_secs()),
@@ -81,6 +96,10 @@ impl Catalog {
     }
 
     /// The provider's catalog if it is still fresh.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal mutex is poisoned.
     pub fn fresh(&self, provider: &str, now: Instant) -> Option<Vec<Value>> {
         let entries = self.entries.lock().unwrap();
         let entry = entries.get(provider)?;
@@ -94,6 +113,10 @@ impl Catalog {
     /// likely to be correct and is certainly more useful than an error. Losing
     /// the catalog is enough to make a harness look broken at startup, so an
     /// upstream blip should not be able to cause that.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal mutex is poisoned.
     pub fn stale(&self, provider: &str) -> Option<Vec<Value>> {
         Some(self.entries.lock().unwrap().get(provider)?.models.clone())
     }
@@ -104,6 +127,10 @@ impl Catalog {
     /// earn a 404, then fails over — so with more than one provider configured
     /// the catalog is the difference between one clean call and a tour of every
     /// key you own.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal mutex is poisoned.
     pub fn providers_offering(&self, model: &str) -> Vec<String> {
         let entries = self.entries.lock().unwrap();
         let mut names: Vec<String> = entries
@@ -120,6 +147,11 @@ impl Catalog {
         names
     }
 
+    /// Store a provider's model catalog fetched at `now`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal mutex is poisoned.
     pub fn put(&self, provider: &str, models: Vec<Value>, now: Instant) {
         self.entries.lock().unwrap().insert(
             provider.to_string(),
@@ -132,6 +164,7 @@ impl Catalog {
 }
 
 /// Pull the `data` array out of an OpenAI-shaped catalog response.
+#[must_use]
 pub fn extract(body: &Value) -> Vec<Value> {
     body.get("data")
         .and_then(|d| d.as_array())
@@ -321,7 +354,7 @@ mod tests {
     #[test]
     fn extract_reads_the_data_array_and_tolerates_junk() {
         assert_eq!(extract(&json!({"data": [model("x")]})).len(), 1);
-        assert!(extract(&json!({"unexpected": true})).is_empty());
+        assert_eq!(extract(&json!({"unexpected": true})), Vec::<Value>::new());
     }
 
     #[test]
@@ -341,7 +374,7 @@ mod tests {
         cat.put("together", vec![model("shared")], now);
         assert_eq!(cat.providers_offering("shared"), vec!["nim", "together"]);
         assert_eq!(cat.providers_offering("nim-only"), vec!["nim"]);
-        assert!(cat.providers_offering("nowhere").is_empty());
+        assert_eq!(cat.providers_offering("nowhere"), Vec::<String>::new());
     }
 
     /// Offered as a live setting, so it has to behave like one.

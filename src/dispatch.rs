@@ -3,7 +3,8 @@
 //! of the queue holds the fairness gate while it waits, no later request can jump
 //! ahead of an earlier one.
 
-use std::time::{Duration, Instant};
+use core::time::Duration;
+use std::time::Instant;
 
 use crate::config::Protocol;
 use crate::pool::PoolHandle;
@@ -35,6 +36,10 @@ impl Dispatcher {
 
     /// Acquire any rate slot, blocking until one is available. Convenience for
     /// callers that don't care which provider or lane serves them.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the pool contains no eligible lanes.
     pub async fn acquire(&self) -> Permit {
         self.acquire_for(None, None, None)
             .await
@@ -52,7 +57,7 @@ impl Dispatcher {
         protocol: Option<Protocol>,
     ) -> Option<Permit> {
         loop {
-            let _fifo = self.gate.lock().await;
+            let fifo = self.gate.lock().await;
             let pool = self.pool.read().await;
             let now = Instant::now();
             let mut soonest: Option<Instant> = None;
@@ -111,7 +116,7 @@ impl Dispatcher {
                 Some(t) => t.saturating_duration_since(Instant::now()),
                 None => Duration::from_millis(100),
             };
-            drop(_fifo);
+            drop(fifo);
             tokio::time::sleep(wait).await;
         }
     }
@@ -121,7 +126,7 @@ impl Dispatcher {
 mod tests {
     use super::*;
     use crate::pool::{LaneSpec, Pool};
-    use std::sync::Arc;
+    use alloc::sync::Arc;
     use tokio::sync::RwLock;
 
     fn spec(name: &str, rpm: usize) -> LaneSpec {
@@ -131,7 +136,7 @@ mod tests {
             key: format!("{name}-key"),
             model: format!("models/{name}-fav"),
             rpm,
-            protocol: Default::default(),
+            protocol: Protocol::default(),
             no_v1: false,
         }
     }

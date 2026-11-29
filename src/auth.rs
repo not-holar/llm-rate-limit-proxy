@@ -2,10 +2,11 @@
 //! tokens, client API keys, the `require_session` guard, and login/logout. Kept in
 //! one place so the security posture is auditable from a single file.
 
+use alloc::sync::Arc;
+use core::sync::atomic::Ordering;
+use core::time::Duration;
 use hmac::KeyInit;
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tokio::sync::Mutex;
 
 use axum::Form;
@@ -61,7 +62,7 @@ fn sha256_hex(data: &[u8]) -> String {
     let digest = h.finalize();
     let mut s = String::with_capacity(digest.len() * 2);
     for byte in digest {
-        use std::fmt::Write;
+        use core::fmt::Write;
         let _ = write!(s, "{byte:02x}");
     }
     s
@@ -71,6 +72,11 @@ fn sha256_hex(data: &[u8]) -> String {
 
 /// Hash a password with PBKDF2-HMAC-SHA256 (600k iterations, random 16-byte salt),
 /// stored as `pbkdf2$sha256$<rounds>$<b64salt>$<b64hash>`.
+///
+/// # Panics
+///
+/// The salt is generated from the system RNG, so this function panics if the system RNG is unavailable.
+#[must_use]
 pub fn hash_password(pw: &str) -> String {
     let mut salt = [0u8; 16];
     getrandom::fill(&mut salt).expect("system RNG");
@@ -80,6 +86,7 @@ pub fn hash_password(pw: &str) -> String {
 }
 
 /// Constant-time verification of a password against a stored hash.
+#[must_use]
 pub fn verify_password(pw: &str, stored: &str) -> bool {
     let parts: Vec<&str> = stored.split('$').collect();
     if parts.len() != 5 || parts[0] != "pbkdf2" || parts[1] != "sha256" {
@@ -115,6 +122,12 @@ pub struct Admin {
 }
 
 impl Admin {
+    /// Create a new [`Admin`] authenticator with a freshly generated signing key.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the system random number generator fails.
+    #[must_use]
     pub fn new(trust_proxy: bool) -> Self {
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).expect("system RNG");
@@ -156,6 +169,7 @@ impl Admin {
     /// Sessions carry this so a password change invalidates them. The hash
     /// itself never goes in the cookie — only evidence of which hash was current
     /// when the session began.
+    #[must_use]
     pub fn pw_witness(pw_hash: &str) -> String {
         sha256_hex(pw_hash.as_bytes())[..12].to_string()
     }
@@ -231,6 +245,10 @@ fn session_from_cookies(header: Option<&str>) -> Option<String> {
 
 /// Guard for the dashboard surface. Pre-setup, everything routes to the wizard;
 /// after setup, an unauthenticated request is bounced to the login page.
+///
+/// # Panics
+///
+/// Panics if the shared config store mutex is poisoned or already locked synchronously.
 pub async fn require_session(
     State(state): State<Arc<AppState>>,
     req: axum::extract::Request,
@@ -273,6 +291,7 @@ pub async fn require_session(
 pub struct SessionUser(pub String);
 
 impl SessionUser {
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.0
     }
@@ -285,6 +304,10 @@ impl SessionUser {
 /// useful, so this answers 401 rather than bouncing to `/login`. Credentials are
 /// any operator account, over HTTP Basic — the same identities that can read the
 /// console, since the numbers are the same numbers.
+///
+/// # Panics
+///
+/// Panics if the shared config store mutex is poisoned or already locked synchronously.
 pub async fn require_session_or_basic(
     State(state): State<Arc<AppState>>,
     req: axum::extract::Request,
@@ -348,6 +371,10 @@ pub async fn require_session_or_basic(
 ///
 /// A session proves who someone is, not what they may do. Without this the
 /// weakest password on the box is a route to every provider key in the pool.
+///
+/// # Panics
+///
+/// Panics if the shared config store mutex is poisoned or already locked synchronously.
 pub async fn require_admin(
     State(state): State<Arc<AppState>>,
     req: axum::extract::Request,
@@ -459,6 +486,11 @@ pub async fn logout(State(state): State<Arc<AppState>>) -> Response {
 
 /// Mint a client API key. Returns the one-time secret (`lrlp_…`) and the record to
 /// persist (digest + last-4 only — the secret itself is never stored).
+///
+/// # Panics
+///
+/// Panics if the system random number generator fails.
+#[must_use]
 pub fn new_client_key(label: &str, owner: &str) -> (String, ClientKey) {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("system RNG");
@@ -474,6 +506,7 @@ pub fn new_client_key(label: &str, owner: &str) -> (String, ClientKey) {
 }
 
 /// Return the matching key's label iff `secret` hashes to a stored digest.
+#[must_use]
 pub fn verify_client_key(secret: &str, keys: &[ClientKey]) -> Option<String> {
     let digest = sha256_hex(secret.as_bytes());
     keys.iter()

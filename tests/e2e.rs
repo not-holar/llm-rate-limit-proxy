@@ -1,6 +1,6 @@
 mod support;
 
-use std::time::Duration;
+use core::time::Duration;
 
 use support::Server;
 
@@ -140,7 +140,7 @@ async fn proxy_rejects_missing_key() {
 async fn fails_over_from_bad_key_to_good_key() {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Provider, ProviderKey, Role, STORE_VERSION, StoredConfig, User,
+        Protocol, Provider, ProviderKey, Role, STORE_VERSION, Settings, StoredConfig, User,
     };
 
     let mock = support::start_failover_mock("bad-key").await;
@@ -155,7 +155,7 @@ async fn fails_over_from_bad_key_to_good_key() {
         providers: vec![Provider {
             name: "mock".into(),
             base_url: mock.clone(),
-            protocol: Default::default(),
+            protocol: Protocol::default(),
             keys: vec![
                 ProviderKey {
                     key: "bad-key".into(),
@@ -174,7 +174,7 @@ async fn fails_over_from_bad_key_to_good_key() {
         }],
         clients: vec![client_rec],
         aliases: vec![],
-        settings: Default::default(),
+        settings: Settings::default(),
     };
     let s = Server::start_seeded(&store, &[]).await;
 
@@ -210,7 +210,7 @@ async fn served_by(s: &Server, secret: &str, body: String) -> String {
 async fn a_conversation_keeps_one_key_as_its_transcript_grows() {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Provider, ProviderKey, Role, STORE_VERSION, StoredConfig, User,
+        Protocol, Provider, ProviderKey, Role, STORE_VERSION, Settings, StoredConfig, User,
     };
 
     let mock = support::start_key_reporting_mock().await;
@@ -225,7 +225,7 @@ async fn a_conversation_keeps_one_key_as_its_transcript_grows() {
         providers: vec![Provider {
             name: "mock".into(),
             base_url: mock.clone(),
-            protocol: Default::default(),
+            protocol: Protocol::default(),
             keys: (0..4)
                 .map(|i| ProviderKey {
                     key: format!("key-{i}"),
@@ -238,7 +238,7 @@ async fn a_conversation_keeps_one_key_as_its_transcript_grows() {
         }],
         clients: vec![client_rec],
         aliases: vec![],
-        settings: Default::default(),
+        settings: Settings::default(),
     };
     let s = Server::start_seeded(&store, &[]).await;
 
@@ -268,11 +268,11 @@ async fn a_conversation_keeps_one_key_as_its_transcript_grows() {
 
 #[tokio::test]
 async fn a_rate_limited_key_is_benched_so_the_next_request_skips_it() {
+    use core::sync::atomic::Ordering;
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
         Provider, ProviderKey, Role, STORE_VERSION, StoredConfig, User,
     };
-    use std::sync::atomic::Ordering;
 
     let (mock, sick_hits) = support::start_benching_mock("sick-key").await;
     let (client_secret, client_rec) = new_client_key("test", "admin");
@@ -286,7 +286,7 @@ async fn a_rate_limited_key_is_benched_so_the_next_request_skips_it() {
         providers: vec![Provider {
             name: "mock".into(),
             base_url: mock.clone(),
-            protocol: Default::default(),
+            protocol: llm_rate_limit_proxy::config::Protocol::default(),
             keys: ["sick-key", "healthy-key"]
                 .iter()
                 .map(|k| ProviderKey {
@@ -300,7 +300,7 @@ async fn a_rate_limited_key_is_benched_so_the_next_request_skips_it() {
         }],
         clients: vec![client_rec],
         aliases: vec![],
-        settings: Default::default(),
+        settings: llm_rate_limit_proxy::config::Settings::default(),
     };
     let s = Server::start_seeded(&store, &[]).await;
 
@@ -329,7 +329,7 @@ async fn a_rate_limited_key_is_benched_so_the_next_request_skips_it() {
 async fn requests_past_the_concurrency_cap_are_shed_with_retry_after() {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Provider, ProviderKey, Role, STORE_VERSION, Settings, StoredConfig, User,
+        Protocol, Provider, ProviderKey, Role, STORE_VERSION, Settings, StoredConfig, User,
     };
 
     let mock = support::start_slow_mock(Duration::from_secs(2)).await;
@@ -344,7 +344,7 @@ async fn requests_past_the_concurrency_cap_are_shed_with_retry_after() {
         providers: vec![Provider {
             name: "mock".into(),
             base_url: mock.clone(),
-            protocol: Default::default(),
+            protocol: Protocol::default(),
             keys: vec![ProviderKey {
                 key: "k".into(),
                 enabled: true,
@@ -416,7 +416,7 @@ async fn pressure_on_a_model_is_detected_across_keys_and_reported() {
         providers: vec![Provider {
             name: "mock".into(),
             base_url: mock.clone(),
-            protocol: Default::default(),
+            protocol: llm_rate_limit_proxy::config::Protocol::default(),
             keys: (0..4)
                 .map(|i| ProviderKey {
                     key: format!("key-{i}"),
@@ -429,7 +429,7 @@ async fn pressure_on_a_model_is_detected_across_keys_and_reported() {
         }],
         clients: vec![client_rec],
         aliases: vec![],
-        settings: Default::default(),
+        settings: llm_rate_limit_proxy::config::Settings::default(),
     };
     let s = Server::start_seeded(&store, &[]).await;
 
@@ -457,11 +457,12 @@ async fn pressure_on_a_model_is_detected_across_keys_and_reported() {
 
 #[tokio::test]
 async fn the_catalog_is_cached_and_lists_aliases_alongside_real_models() {
+    use core::sync::atomic::Ordering;
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Alias, AliasTarget, Provider, ProviderKey, Role, STORE_VERSION, StoredConfig, User,
+        Alias, AliasTarget, Protocol, Provider, ProviderKey, Role, STORE_VERSION, Settings,
+        StoredConfig, User,
     };
-    use std::sync::atomic::Ordering;
 
     let (mock, upstream_hits) = support::start_catalog_mock("real-model").await;
     let (client_secret, client_rec) = new_client_key("test", "admin");
@@ -475,7 +476,7 @@ async fn the_catalog_is_cached_and_lists_aliases_alongside_real_models() {
         providers: vec![Provider {
             name: "mock".into(),
             base_url: mock.clone(),
-            protocol: Default::default(),
+            protocol: Protocol::default(),
             keys: vec![ProviderKey {
                 key: "k".into(),
                 enabled: true,
@@ -492,7 +493,7 @@ async fn the_catalog_is_cached_and_lists_aliases_alongside_real_models() {
                 model: "real-model".into(),
             }],
         }],
-        settings: Default::default(),
+        settings: Settings::default(),
     };
     let s = Server::start_seeded(&store, &[]).await;
 
@@ -984,7 +985,8 @@ async fn streaming_request_gets_heartbeat_and_body() {
 async fn virtual_model_falls_back_across_providers() {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Alias, AliasTarget, Provider, ProviderKey, Role, STORE_VERSION, StoredConfig, User,
+        Alias, AliasTarget, Protocol, Provider, ProviderKey, Role, STORE_VERSION, Settings,
+        StoredConfig, User,
     };
 
     let mock_a = support::start_failover_mock("pa-key").await; // 429s provider A's key
@@ -1002,7 +1004,7 @@ async fn virtual_model_falls_back_across_providers() {
             Provider {
                 name: "pa".into(),
                 base_url: mock_a,
-                protocol: Default::default(),
+                protocol: Protocol::default(),
                 keys: vec![ProviderKey {
                     key: "pa-key".into(),
                     enabled: true,
@@ -1014,7 +1016,7 @@ async fn virtual_model_falls_back_across_providers() {
             Provider {
                 name: "pb".into(),
                 base_url: mock_b,
-                protocol: Default::default(),
+                protocol: Protocol::default(),
                 keys: vec![ProviderKey {
                     key: "pb-key".into(),
                     enabled: true,
@@ -1038,7 +1040,7 @@ async fn virtual_model_falls_back_across_providers() {
                 },
             ],
         }],
-        settings: Default::default(),
+        settings: Settings::default(),
     };
     let s = Server::start_seeded(&store, &[]).await;
 
@@ -1387,7 +1389,7 @@ async fn a_doubled_prefix_still_reaches_the_local_catalog() {
         .collect();
     assert!(ids.contains(&"real-model".to_string()), "got {ids:?}");
     assert_eq!(
-        upstream_hits.load(std::sync::atomic::Ordering::Relaxed),
+        upstream_hits.load(core::sync::atomic::Ordering::Relaxed),
         1,
         "the doubled path was forwarded upstream instead of served from cache"
     );
@@ -1546,8 +1548,7 @@ async fn refusals_are_counted() {
         .unwrap()
         .iter()
         .find(|e| e["kind"] == "unauthorized")
-        .map(|e| e["count"].as_u64().unwrap())
-        .unwrap_or(0);
+        .map_or(0, |e| e["count"].as_u64().unwrap());
     assert_eq!(unauthorized, 3, "refusals not counted: {stats}");
 }
 
@@ -1557,7 +1558,7 @@ async fn refusals_are_counted() {
 async fn a_source_allowlist_refuses_everyone_else_but_never_loopback() {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Provider, ProviderKey, Role, STORE_VERSION, Settings, StoredConfig, User,
+        Protocol, Provider, ProviderKey, Role, STORE_VERSION, Settings, StoredConfig, User,
     };
 
     let mock = support::start_mock_upstream().await;
@@ -1572,7 +1573,7 @@ async fn a_source_allowlist_refuses_everyone_else_but_never_loopback() {
         providers: vec![Provider {
             name: "mock".into(),
             base_url: mock.clone(),
-            protocol: Default::default(),
+            protocol: Protocol::default(),
             keys: vec![ProviderKey {
                 key: "k".into(),
                 enabled: true,
@@ -1665,7 +1666,7 @@ async fn an_unparseable_allow_rule_is_refused() {
 
 // --- Anthropic protocol ------------------------------------------------------
 
-/// Seed a store with one Anthropic provider and one OpenAI provider, and return
+/// Seed a store with one Anthropic provider and one `OpenAI` provider, and return
 /// the client secret alongside the server.
 async fn anthropic_and_openai(anthropic_url: &str, openai_url: &str) -> (Server, String) {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
@@ -1709,7 +1710,7 @@ async fn anthropic_and_openai(anthropic_url: &str, openai_url: &str) -> (Server,
         ],
         clients: vec![client_rec],
         aliases: vec![],
-        settings: Default::default(),
+        settings: llm_rate_limit_proxy::config::Settings::default(),
     };
     (Server::start_seeded(&store, &[]).await, client_secret)
 }
@@ -1812,7 +1813,7 @@ async fn a_clients_own_anthropic_version_is_left_alone() {
 
 /// The proxy forwards bodies rather than translating them, so a request can only
 /// be served by a provider speaking its shape. Sending an Anthropic body to an
-/// OpenAI upstream would earn a 400 no matter which key served it.
+/// `OpenAI` upstream would earn a 400 no matter which key served it.
 #[tokio::test]
 async fn a_request_only_reaches_a_provider_speaking_its_protocol() {
     let anthropic = support::start_anthropic_mock().await;
@@ -1856,7 +1857,7 @@ async fn a_request_only_reaches_a_provider_speaking_its_protocol() {
     );
 }
 
-/// `stream_options` is an OpenAI field. Anthropic reports usage unasked and
+/// `stream_options` is an `OpenAI` field. Anthropic reports usage unasked and
 /// rejects unknown top-level fields, so injecting it there turns a good request
 /// into a 400.
 #[tokio::test]
@@ -1948,7 +1949,7 @@ async fn an_anthropic_request_is_refused_when_no_anthropic_provider_exists() {
         }],
         clients: vec![client_rec],
         aliases: vec![],
-        settings: Default::default(),
+        settings: llm_rate_limit_proxy::config::Settings::default(),
     };
     let s = Server::start_seeded(&store, &[]).await;
 

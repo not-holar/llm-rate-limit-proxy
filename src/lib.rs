@@ -13,10 +13,10 @@ pub mod settings;
 pub mod setup;
 pub mod std_io;
 
+use alloc::sync::Arc;
+use core::sync::atomic::{AtomicBool, AtomicUsize};
+use core::time::Duration;
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
-use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
 
 use axum::extract::{Query, State};
@@ -24,12 +24,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
 
+extern crate alloc;
+
 /// Shared application state. One `Arc<AppState>` is handed to every request.
 #[derive(Debug)]
 pub struct AppState {
     /// The persisted source of truth; its mutex doubles as the save-mutex.
     pub store: Mutex<config::StoredConfig>,
-    /// Where the config store lives (DATA_DIR).
+    /// Where the config store lives (`DATA_DIR`).
     pub data_dir: std::path::PathBuf,
     /// True until a superuser exists: the wizard is open, everything else closed.
     pub setup_required: AtomicBool,
@@ -174,7 +176,7 @@ fn unix_now() -> u64 {
 /// anyway.
 async fn source_allowlist(
     State(state): State<Arc<AppState>>,
-    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<core::net::SocketAddr>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
@@ -263,9 +265,15 @@ fn health_probe() -> ! {
         Ok(String::from_utf8_lossy(&buf[..n]).contains("200"))
     })()
     .unwrap_or(false);
-    std::process::exit(if ok { 0 } else { 1 });
+    std::process::exit(i32::from(!ok));
 }
 
+/// Entry point to initialize and start the rate limiting proxy server.
+///
+/// # Panics
+///
+/// Panics if configuration or network binding fails.
+#[allow(clippy::too_many_lines)]
 #[tokio::main]
 pub async fn run() {
     if std::env::args().any(|a| a == "--health") {
@@ -313,8 +321,7 @@ pub async fn run() {
     // Undocumented test knob; 60s is the contract. Lets pacing tests run fast.
     let provider_window = env_or("LLM_RATE_LIMIT_PROXY_PROVIDER_WINDOW_MS", "")
         .parse::<u64>()
-        .map(Duration::from_millis)
-        .unwrap_or(pool::PROVIDER_WINDOW);
+        .map_or(pool::PROVIDER_WINDOW, Duration::from_millis);
     let pool: pool::PoolHandle = Arc::new(RwLock::new(pool::Pool::for_provider_window(
         pool::lane_specs(&stored),
         provider_window,
@@ -441,13 +448,13 @@ pub async fn run() {
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .expect("bind listener");
-    println!(
+    erase_eprintln!(
         "llm-rate-limit-proxy v{} listening on {addr}",
         env!("CARGO_PKG_VERSION")
     );
     axum::serve(
         listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        app.into_make_service_with_connect_info::<core::net::SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal())
     .await

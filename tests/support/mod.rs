@@ -1,14 +1,19 @@
 //! End-to-end test harness: boots the real `llm-rate-limit-proxy` binary against a throwaway
-//! DATA_DIR on a free port, waits for it to become healthy, and exposes a cookie-
+//! `DATA_DIR` on a free port, waits for it to become healthy, and exposes a cookie-
 //! aware HTTP client that does not auto-follow redirects (so tests can assert on
 //! the fail-closed 303s).
 #![allow(dead_code)]
 
-use std::collections::{HashMap, VecDeque};
+extern crate alloc;
+
+use alloc::collections::VecDeque;
+use alloc::sync::Arc;
+use core::sync::atomic::{AtomicUsize, Ordering};
+use core::time::Duration;
+use std::collections::HashMap;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::Instant;
 
 pub struct Server {
     child: Child,
@@ -233,11 +238,11 @@ pub async fn start_key_reporting_mock() -> String {
 /// across requests instead of rediscovering the same wall on every one.
 pub async fn start_benching_mock(
     sick_key: &str,
-) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+) -> (String, alloc::sync::Arc<core::sync::atomic::AtomicUsize>) {
     use axum::response::IntoResponse;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use core::sync::atomic::{AtomicUsize, Ordering};
 
-    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let hits = alloc::sync::Arc::new(AtomicUsize::new(0));
     let sick = format!("Bearer {sick_key}");
     let counter = hits.clone();
     let app = axum::Router::new().route(
@@ -300,10 +305,10 @@ pub async fn start_pressured_mock() -> String {
 /// Lets a test prove catalog polls are answered from cache rather than forwarded.
 pub async fn start_catalog_mock(
     model_id: &str,
-) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+) -> (String, alloc::sync::Arc<core::sync::atomic::AtomicUsize>) {
+    use core::sync::atomic::{AtomicUsize, Ordering};
 
-    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let hits = alloc::sync::Arc::new(AtomicUsize::new(0));
     let counter = hits.clone();
     let body = format!(r#"{{"object":"list","data":[{{"id":"{model_id}","object":"model"}}]}}"#);
     let app = axum::Router::new().route(

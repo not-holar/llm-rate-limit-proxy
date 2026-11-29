@@ -75,6 +75,7 @@ pub struct Ledger {
 }
 
 impl Ledger {
+    #[must_use]
     pub fn load(path: Option<PathBuf>) -> Self {
         let stored: HashMap<String, Usage> = path
             .as_ref()
@@ -115,6 +116,7 @@ impl Ledger {
             .filter(|(_, u)| u.prompt_tokens > 0 || u.completion_tokens > 0)
             .map(|(model, u)| {
                 let rate = rates.get(model).copied().unwrap_or(DEFAULT_RATE);
+                #[allow(clippy::cast_precision_loss)]
                 let usd = (u.prompt_tokens as f64 / 1_000_000.0) * rate.input_per_mtok
                     + (u.completion_tokens as f64 / 1_000_000.0) * rate.output_per_mtok;
                 Saving {

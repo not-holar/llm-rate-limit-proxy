@@ -4,7 +4,9 @@
 //! Labels are sanitized and the request-series count is capped so an untrusted
 //! `model` can't explode the registry.
 
+use core::fmt::Write as _;
 use core::sync::atomic::{AtomicU64, Ordering};
+use core::time::Duration;
 use std::collections::HashMap;
 use tokio::sync::Mutex;
 
@@ -51,6 +53,7 @@ impl Summary {
             self.max = v;
         }
     }
+    #[must_use]
     pub fn avg(&self) -> u64 {
         self.sum.checked_div(self.count).unwrap_or(0)
     }
@@ -154,7 +157,9 @@ impl Metrics {
 
     /// How long a request waited for a rate slot. Distinguishes "our pool is the
     /// bottleneck" from "the provider is slow", which look identical end to end.
-    pub async fn record_queue_wait(&self, ms: u64) {
+    pub async fn record_queue_wait(&self, duration: Duration) {
+        let ms = duration.as_millis().try_into().unwrap_or(u64::MAX);
+
         self.queue_wait_ms.lock().await.add(ms);
     }
 
@@ -229,35 +234,48 @@ impl Metrics {
     /// Prometheus exposition for scrapers.
     pub async fn render(&self) -> String {
         let mut out = String::new();
+        self.render_traffic_counters(&mut out).await;
+        self.render_summaries(&mut out).await;
+        self.render_extras_and_gauges(&mut out).await;
+        out
+    }
+
+    async fn render_traffic_counters(&self, out: &mut String) {
         out.push_str(
             "# HELP llm_rate_limit_proxy_requests_total Requests by client/model/status.\n",
         );
         out.push_str("# TYPE llm_rate_limit_proxy_requests_total counter\n");
         for ((client, model, status), count) in self.requests.lock().await.iter() {
-            out.push_str(&format!(
-                "llm_rate_limit_proxy_requests_total{{client=\"{client}\",model=\"{model}\",status=\"{status}\"}} {count}\n"
-            ));
+            let _ = writeln!(
+                out,
+                "llm_rate_limit_proxy_requests_total{{client=\"{client}\",model=\"{model}\",status=\"{status}\"}} {count}"
+            );
         }
         out.push_str("# HELP llm_rate_limit_proxy_tokens_total Tokens by model and direction.\n");
         out.push_str("# TYPE llm_rate_limit_proxy_tokens_total counter\n");
         for (model, (p, c)) in self.tokens.lock().await.iter() {
-            out.push_str(&format!(
-                "llm_rate_limit_proxy_tokens_total{{model=\"{model}\",direction=\"prompt\"}} {p}\n"
-            ));
-            out.push_str(&format!(
-                "llm_rate_limit_proxy_tokens_total{{model=\"{model}\",direction=\"completion\"}} {c}\n"
-            ));
+            let _ = writeln!(
+                out,
+                "llm_rate_limit_proxy_tokens_total{{model=\"{model}\",direction=\"prompt\"}} {p}"
+            );
+            let _ = writeln!(
+                out,
+                "llm_rate_limit_proxy_tokens_total{{model=\"{model}\",direction=\"completion\"}} {c}"
+            );
         }
         out.push_str(
             "# HELP llm_rate_limit_proxy_lane_requests_total Requests served per provider lane.\n",
         );
         out.push_str("# TYPE llm_rate_limit_proxy_lane_requests_total counter\n");
         for (lane, count) in self.lanes.lock().await.iter() {
-            out.push_str(&format!(
-                "llm_rate_limit_proxy_lane_requests_total{{provider=\"{lane}\"}} {count}\n"
-            ));
+            let _ = writeln!(
+                out,
+                "llm_rate_limit_proxy_lane_requests_total{{provider=\"{lane}\"}} {count}"
+            );
         }
+    }
 
+    async fn render_summaries(&self, out: &mut String) {
         // Summaries are exposed as _sum/_count pairs, which is what Prometheus
         // expects and what lets a scraper compute rate()-based averages itself.
         let summaries: [(&str, &str, &SummaryMap); 2] = [
@@ -273,38 +291,32 @@ impl Metrics {
             ),
         ];
         for (name, help, map) in summaries {
-            out.push_str(&format!("# HELP {name} {help}\n# TYPE {name} summary\n"));
+            let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} summary");
             for (model, sm) in map.lock().await.iter() {
-                out.push_str(&format!("{name}_sum{{model=\"{model}\"}} {}\n", sm.sum));
-                out.push_str(&format!("{name}_count{{model=\"{model}\"}} {}\n", sm.count));
-                out.push_str(&format!("{name}_max{{model=\"{model}\"}} {}\n", sm.max));
+                let _ = writeln!(out, "{name}_sum{{model=\"{model}\"}} {}", sm.sum);
+                let _ = writeln!(out, "{name}_count{{model=\"{model}\"}} {}", sm.count);
+                let _ = writeln!(out, "{name}_max{{model=\"{model}\"}} {}", sm.max);
             }
         }
 
         let q = *self.queue_wait_ms.lock().await;
         out.push_str("# HELP llm_rate_limit_proxy_queue_wait_ms Time waiting for a rate slot.\n");
         out.push_str("# TYPE llm_rate_limit_proxy_queue_wait_ms summary\n");
-        out.push_str(&format!(
-            "llm_rate_limit_proxy_queue_wait_ms_sum {}\n",
-            q.sum
-        ));
-        out.push_str(&format!(
-            "llm_rate_limit_proxy_queue_wait_ms_count {}\n",
-            q.count
-        ));
-        out.push_str(&format!(
-            "llm_rate_limit_proxy_queue_wait_ms_max {}\n",
-            q.max
-        ));
+        let _ = writeln!(out, "llm_rate_limit_proxy_queue_wait_ms_sum {}", q.sum);
+        let _ = writeln!(out, "llm_rate_limit_proxy_queue_wait_ms_count {}", q.count);
+        let _ = writeln!(out, "llm_rate_limit_proxy_queue_wait_ms_max {}", q.max);
+    }
 
+    async fn render_extras_and_gauges(&self, out: &mut String) {
         out.push_str(
             "# HELP llm_rate_limit_proxy_finish_reason_total How generations ended; 'length' is truncation.\n",
         );
         out.push_str("# TYPE llm_rate_limit_proxy_finish_reason_total counter\n");
         for ((model, reason), n) in self.finish.lock().await.iter() {
-            out.push_str(&format!(
-                "llm_rate_limit_proxy_finish_reason_total{{model=\"{model}\",reason=\"{reason}\"}} {n}\n"
-            ));
+            let _ = writeln!(
+                out,
+                "llm_rate_limit_proxy_finish_reason_total{{model=\"{model}\",reason=\"{reason}\"}} {n}"
+            );
         }
 
         out.push_str(
@@ -312,12 +324,14 @@ impl Metrics {
         );
         out.push_str("# TYPE llm_rate_limit_proxy_model_extras_total counter\n");
         for (model, (tools, reasoning)) in self.extras.lock().await.iter() {
-            out.push_str(&format!(
-                "llm_rate_limit_proxy_model_extras_total{{model=\"{model}\",kind=\"tool_calls\"}} {tools}\n"
-            ));
-            out.push_str(&format!(
-                "llm_rate_limit_proxy_model_extras_total{{model=\"{model}\",kind=\"reasoning_tokens\"}} {reasoning}\n"
-            ));
+            let _ = writeln!(
+                out,
+                "llm_rate_limit_proxy_model_extras_total{{model=\"{model}\",kind=\"tool_calls\"}} {tools}"
+            );
+            let _ = writeln!(
+                out,
+                "llm_rate_limit_proxy_model_extras_total{{model=\"{model}\",kind=\"reasoning_tokens\"}} {reasoning}"
+            );
         }
 
         out.push_str("# HELP llm_rate_limit_proxy_request_shape What harnesses ask for: depth, tools, output cap, temperature x100.\n");
@@ -327,14 +341,16 @@ impl Metrics {
                 .iter()
                 .zip(s.iter())
             {
-                out.push_str(&format!(
-                    "llm_rate_limit_proxy_request_shape_sum{{client=\"{client}\",dim=\"{dim}\"}} {}\n",
+                let _ = writeln!(
+                    out,
+                    "llm_rate_limit_proxy_request_shape_sum{{client=\"{client}\",dim=\"{dim}\"}} {}",
                     sm.sum
-                ));
-                out.push_str(&format!(
-                    "llm_rate_limit_proxy_request_shape_count{{client=\"{client}\",dim=\"{dim}\"}} {}\n",
+                );
+                let _ = writeln!(
+                    out,
+                    "llm_rate_limit_proxy_request_shape_count{{client=\"{client}\",dim=\"{dim}\"}} {}",
                     sm.count
-                ));
+                );
             }
         }
 
@@ -343,29 +359,32 @@ impl Metrics {
         );
         out.push_str("# TYPE llm_rate_limit_proxy_events_total counter\n");
         for (kind, n) in self.events.lock().await.iter() {
-            out.push_str(&format!(
-                "llm_rate_limit_proxy_events_total{{kind=\"{kind}\"}} {n}\n"
-            ));
+            let _ = writeln!(
+                out,
+                "llm_rate_limit_proxy_events_total{{kind=\"{kind}\"}} {n}"
+            );
         }
 
         out.push_str("# HELP llm_rate_limit_proxy_stream_requests_total Streaming vs buffered.\n");
         out.push_str("# TYPE llm_rate_limit_proxy_stream_requests_total counter\n");
-        out.push_str(&format!(
-            "llm_rate_limit_proxy_stream_requests_total{{stream=\"true\"}} {}\n",
+        let _ = writeln!(
+            out,
+            "llm_rate_limit_proxy_stream_requests_total{{stream=\"true\"}} {}",
             self.streamed.load(Ordering::Relaxed)
-        ));
-        out.push_str(&format!(
-            "llm_rate_limit_proxy_stream_requests_total{{stream=\"false\"}} {}\n",
+        );
+        let _ = writeln!(
+            out,
+            "llm_rate_limit_proxy_stream_requests_total{{stream=\"false\"}} {}",
             self.buffered.load(Ordering::Relaxed)
-        ));
+        );
 
         out.push_str("# HELP llm_rate_limit_proxy_active_requests Requests in flight right now.\n");
         out.push_str("# TYPE llm_rate_limit_proxy_active_requests gauge\n");
-        out.push_str(&format!(
-            "llm_rate_limit_proxy_active_requests {}\n",
+        let _ = writeln!(
+            out,
+            "llm_rate_limit_proxy_active_requests {}",
             self.active.load(Ordering::Relaxed)
-        ));
-        out
+        );
     }
 
     /// Structured snapshot for the dashboard.
@@ -548,6 +567,7 @@ pub struct LaneStat {
 
 /// Reduce a label to a Prometheus-safe charset and cap its length. Filtering (not
 /// escaping) keeps quotes/backslashes/newlines out of the exposition entirely.
+#[must_use]
 pub fn sanitize(s: &str) -> String {
     let out: String = s
         .chars()
@@ -685,7 +705,7 @@ mod tests {
         m.record_event("retry").await;
         m.record_event("retry").await;
         m.record_event("shed").await;
-        m.record_queue_wait(250).await;
+        m.record_queue_wait(Duration::from_millis(250)).await;
         m.record_shape("opencode", 12, 4, 4096, 20).await;
         m.record_stream_mix(true);
         m.record_stream_mix(false);
