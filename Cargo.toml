@@ -1,3 +1,5 @@
+#.schema https://raw.githubusercontent.com/brunoborges/toml-schema/refs/heads/main/examples/cargo.tosd
+
 [package]
 name = "llm-rate-limit-proxy"
 version = "0.2.0"
@@ -70,4 +72,9 @@ opt-level = 3
 codegen-units = 1
 
 [lints.rust]
-unused_must_use = { level = "deny" }
+unused_must_use = "deny"
+
+[lints.clippy]
+std_instead_of_core = "warn"
+std_instead_of_alloc = "warn"
+alloc_instead_of_core = "warn"
