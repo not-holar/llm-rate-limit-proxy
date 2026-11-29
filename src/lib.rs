@@ -11,6 +11,7 @@ pub mod pool;
 pub mod proxy;
 pub mod settings;
 pub mod setup;
+pub mod std_io;
 
 use std::collections::HashMap;
 use std::sync::Arc;

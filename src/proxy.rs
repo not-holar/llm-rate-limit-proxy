@@ -30,12 +30,19 @@ use crate::pool::Lane;
 use crate::pool::LaneSkeleton;
 use crate::pool::key_to_string_censored;
 use crate::{AppState, auth, models};
+use crate::{erase_eprintln, erase_print, erase_println, print_flush};
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Optional absolute wall-clock budget for the whole request (queue + retries +
 /// upstream), set by the client via this header.
 const DEADLINE_HEADER: &str = "x-llm-rate-limit-proxy-deadline-ms";
+
+/// Cooldown for a lane the provider rebuffed without saying for how long.
+const DEFAULT_BENCH: Duration = Duration::from_secs(61);
+
+/// Cooldown for a lane with an error but no specified retry delay.
+const DEFAULT_BENCH_ON_ERROR: Duration = Duration::from_mins(7);
 
 type Tx = tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>;
 
@@ -61,11 +68,7 @@ async fn with_deadline<F: std::future::Future>(
     fut: F,
 ) -> Option<F::Output> {
     match deadline {
-        Some(i) => {
-            let remaining = i.saturating_duration_since(Instant::now());
-
-            tokio::time::timeout(remaining, fut).await.ok()
-        }
+        Some(i) => tokio::time::timeout_at(i.into(), fut).await.ok(),
         None => Some(fut.await),
     }
 }
@@ -118,7 +121,7 @@ fn is_hop_by_hop(name: &str) -> bool {
 /// terminal error, which is the opposite of what it means. 408 is the same
 /// shape: the request timed out, not the request was wrong.
 const fn is_retryable(status: u16) -> bool {
-    matches!(status, 408 | 429 | 500 | 502 | 503 | 504 | 529)
+    matches!(status, 408 | 413 | 429 | 500 | 502 | 503 | 504 | 529)
 }
 
 /// Collapse a duplicated `/v1` prefix before forwarding.
@@ -223,7 +226,7 @@ struct RecordArgs {
     client: String,
     virtual_model: String,
     path: String,
-    status: u16,
+    status: StatusCode,
     lane: Option<LaneSkeleton>,
     started: Instant,
 }
@@ -241,36 +244,26 @@ async fn record(
 ) {
     state
         .metrics
-        .record_request(&client, &virtual_model, status)
+        .record_request(&client, &virtual_model, status.into())
         .await;
     // Which key carried it. For a key-rotation proxy this is the one field that
     // answers "is rotation actually spreading load", and its absence hides a
     // pool quietly collapsing onto one key.
     println!(
-        "📨  Status: {}{}   API key: {}   Model: \"{}\"{}   Client: {}   Path: {} ({})",
-        status,
+        "📨  Status: {status}{}   API key: {}   Model: \"{virtual_model}\"{}   Client: {client}   Path: {path} ({})",
         if status == 200 { "💚" } else { "" },
         lane.as_ref()
             .map(|lane| key_to_string_censored(&lane.key))
             .unwrap_or_default(),
-        virtual_model,
         lane.as_ref()
             .map(|x| format!(" -> \"{}\"", x.model))
             .unwrap_or_default(),
-        client,
-        path,
         Instant::now()
             .checked_duration_since(started)
             .map(|x| humantime::format_duration(x).to_string())
             .unwrap_or("None".to_string())
     );
 }
-
-/// Cooldown for a lane the provider rebuffed without saying for how long.
-const DEFAULT_BENCH: Duration = Duration::from_secs(61);
-
-/// Cooldown for a lane with an error but no specified retry delay.
-const DEFAULT_BENCH_ON_ERROR: Duration = Duration::from_mins(20);
 
 /// Take the rebuffed lane out of rotation for as long as the provider asked, or
 /// a short default. A key that just answered 429 will answer the same way to the
@@ -279,7 +272,7 @@ async fn bench_lane(
     state: &AppState,
     lane: &Lane,
     // model: &str,
-    status: u16,
+    status: StatusCode,
     cooldown: Option<Duration>,
 ) {
     let cooldown = cooldown.unwrap_or(DEFAULT_BENCH);
@@ -290,9 +283,9 @@ async fn bench_lane(
     // request finally ended. Without this line an operator can see that the
     // governor engaged but has no way to count the pushback behind it.
     println!(
-        "  ✋ {status} - {} benched for {}",
-        lane.to_string_brief(),
-        humantime::format_duration(cooldown)
+        "  ✋ Benched {lane} for {duration}   Status: {status}",
+        lane = lane.to_string_brief(),
+        duration = humantime::format_duration(cooldown),
     );
 }
 
@@ -633,7 +626,7 @@ pub async fn handle(
                 client,
                 virtual_model: "props".into(),
                 path: path_query,
-                status: 200,
+                status: StatusCode::OK,
                 lane: None,
                 started: t0,
             },
@@ -707,7 +700,7 @@ pub async fn handle(
         client,
         virtual_model: model_label,
         path: path_query,
-        status: StatusCode::GATEWAY_TIMEOUT.into(),
+        status: StatusCode::GATEWAY_TIMEOUT,
         lane: None,
         started: t0,
     };
@@ -852,8 +845,8 @@ async fn handle_core(
             println!("☕☀️ Done sleeping");
         }
 
-        println!();
-        print!("\nrate_slot");
+        println!("\n");
+        print_flush!("Waiting for rate_slot");
 
         let queued_at = Instant::now();
         let rate_slot = state
@@ -863,8 +856,7 @@ async fn handle_core(
         // Distinguishes "our pool is the bottleneck" from "the provider is
         // slow" — end to end they look identical.
 
-        print!("✔️");
-        print!("   permit");
+        erase_print!("Checking permit");
 
         let Some(permit) = rate_slot else {
             continue 'attempt; // no eligible lane for this target
@@ -879,28 +871,50 @@ async fn handle_core(
             )
             .await;
 
-        print!("✔️   ");
-
-        println!("Trying {}", lane.to_string_brief());
+        erase_println!("Trying {}", lane.to_string_brief());
 
         let out_body = rewrite_model(&request_body, Some(lane.model.as_str()));
         let upstream_at = Instant::now();
 
-        let upstream = build_request(
-            &state,
-            &permit,
-            &request_method,
-            &path,
-            &fwd_headers,
-            out_body,
+        erase_print!("Sending request upstream");
+
+        let Some(upstream) = with_deadline(
+            upstream_at.checked_add(Duration::from_mins(7)),
+            build_request(
+                &state,
+                &permit,
+                &request_method,
+                &path,
+                &fwd_headers,
+                out_body,
+            )
+            .send(),
         )
-        .send()
-        .await;
+        .await
+        else {
+            bench_lane(
+                &state,
+                lane,
+                StatusCode::GATEWAY_TIMEOUT,
+                Some(DEFAULT_BENCH_ON_ERROR),
+            )
+            .await;
+
+            continue 'attempt;
+        };
 
         let upstream = match upstream {
             Ok(response) => response,
             Err(e) => {
-                bench_lane(&state, lane, 502, Some(DEFAULT_BENCH_ON_ERROR)).await;
+                erase_print!();
+
+                bench_lane(
+                    &state,
+                    lane,
+                    StatusCode::BAD_GATEWAY,
+                    Some(DEFAULT_BENCH_ON_ERROR),
+                )
+                .await;
 
                 eprintln!("⚠️ Hit an error: {}", e);
                 continue 'attempt;
@@ -915,6 +929,11 @@ async fn handle_core(
                 .get(http::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|ct| ct.trim().starts_with("text/event-stream"));
+
+        erase_print!(
+            "Got response. Status: {status}. Starting {} path",
+            if upstream_is_sse { "SSE" } else { "Buffered" },
+        );
 
         let maybe_retry_after = retry_after_from_headers(&headers);
 
@@ -933,7 +952,7 @@ async fn handle_core(
                 .bytes_stream()
                 .timeout(Duration::from_mins(2))
                 .inspect_err(|_| {
-                    eprintln!("SSE stream went dry (no activity/heartbeats for 2 minutes)")
+                    erase_eprintln!("SSE stream went dry (no activity/heartbeats for 2 minutes)")
                 })
                 .map_while(|x| x.ok());
             tokio::pin!(raw_sse_stream);
@@ -948,12 +967,12 @@ async fn handle_core(
                 match sse_events.next().await {
                     None => break Err(None),
                     Some(Err(err)) => {
-                        eprintln!("⚠️ Response stream error: {}", err);
+                        erase_eprintln!("⚠️ Response stream error: {}", err);
 
                         bench_lane(
                             &state,
                             lane,
-                            StatusCode::BAD_GATEWAY.into(),
+                            StatusCode::BAD_GATEWAY,
                             Some(
                                 last_retry_after
                                     .clamp(Duration::from_mins(2), Duration::from_hours(24)),
@@ -978,6 +997,8 @@ async fn handle_core(
                                 "Failed to re-encode just-decoded SSE event. \
                                 This should never happen.",
                             ));
+
+                            erase_print!("Received and stored {} SSE bytes total", buffer.len(),);
 
                             // API signaled that we're successfully done
                             if (lane.protocol == Protocol::OpenAi && data == "[Done]")
@@ -1023,7 +1044,26 @@ async fn handle_core(
             }
         // boilerplate for the buffered path
         } else {
-            let payload = upstream.bytes().await;
+            let Some(payload) = with_deadline(
+                upstream_at.checked_add(Duration::from_mins(7)),
+                upstream.bytes(),
+            )
+            .await
+            else {
+                erase_print!();
+
+                bench_lane(
+                    &state,
+                    lane,
+                    StatusCode::GATEWAY_TIMEOUT,
+                    Some(DEFAULT_BENCH_ON_ERROR),
+                )
+                .await;
+
+                continue 'attempt;
+            };
+
+            erase_print!();
 
             match payload {
                 Ok(payload) => {
@@ -1037,7 +1077,7 @@ async fn handle_core(
                                 bench_lane(
                                     &state,
                                     lane,
-                                    StatusCode::BAD_GATEWAY.into(),
+                                    StatusCode::BAD_GATEWAY,
                                     Some(DEFAULT_BENCH_ON_ERROR),
                                 )
                                 .await;
@@ -1087,6 +1127,8 @@ async fn handle_core(
             }
         };
 
+        erase_print!();
+
         // now we make decisions based on the path-unified data
 
         match payload {
@@ -1113,7 +1155,7 @@ async fn handle_core(
                         client,
                         virtual_model,
                         path,
-                        status: 200,
+                        status: StatusCode::OK,
                         lane: Some(lane.into()),
                         started: request_started,
                     },
@@ -1173,6 +1215,9 @@ async fn handle_core(
                         .flat_map(|x| x.iter())
                         .find_map(|x| x.pointer("/retryDelay"))
                         .and_then(serde_json::Value::as_str)
+                        .inspect(|unparsed_retry_after_from_json| {
+                            dbg!(unparsed_retry_after_from_json);
+                        })
                         .and_then(|x| x.strip_suffix("s"))
                         .map(str::parse)
                         .and_then(Result::ok)
@@ -1196,7 +1241,7 @@ async fn handle_core(
 
                 if is_retryable(status.into()) {
                     // Bench the lane on retryable.
-                    bench_lane(&state, lane, status.into(), Some(cooldown)).await;
+                    bench_lane(&state, lane, status, Some(cooldown)).await;
 
                     if status == StatusCode::SERVICE_UNAVAILABLE {
                         // if the model is currently overloaded, bench all other lanes with
@@ -1210,7 +1255,7 @@ async fn handle_core(
                             .filter(|&x| !excluded.contains(&x.into()))
                             .filter(|&x| x.model == lane.model && x.provider == lane.provider)
                         {
-                            bench_lane(&state, matching_lane, status.into(), Some(cooldown)).await;
+                            bench_lane(&state, matching_lane, status, Some(cooldown)).await;
                         }
                     }
                 } else {
