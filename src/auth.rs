@@ -261,18 +261,22 @@ pub async fn require_session(
         .headers()
         .get(header::COOKIE)
         .and_then(|v| v.to_str().ok());
-    let who = session_from_cookies(cookie)
-        .and_then(|t| state.admin.verify(&t))
-        .filter(|(username, witness)| {
-            // The account must still exist and still have the password this
-            // session was issued against. A reset or a deletion ends it here.
-            let store = state.store.try_lock().unwrap();
-            store
-                .users
-                .iter()
-                .find(|u| &u.username == username)
-                .is_some_and(|u| Admin::pw_witness(&u.pw_hash) == *witness)
-        });
+
+    let who = {
+        let store = state.store.lock().await;
+
+        session_from_cookies(cookie)
+            .and_then(|t| state.admin.verify(&t))
+            .filter(|(username, witness)| {
+                // The account must still exist and still have the password this
+                // session was issued against. A reset or a deletion ends it here.
+                store
+                    .users
+                    .iter()
+                    .find(|u| &u.username == username)
+                    .is_some_and(|u| Admin::pw_witness(&u.pw_hash) == *witness)
+            })
+    };
     match who {
         Some((username, _)) => {
             // Carry the identity forward. Discarding it here is what let every
