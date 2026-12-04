@@ -389,7 +389,6 @@ pub type PoolHandle = alloc::sync::Arc<tokio::sync::RwLock<Pool>>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Provider, ProviderKey, StoredConfig};
 
     #[test]
     fn window_allows_limit_then_blocks_then_recovers() {
@@ -408,20 +407,20 @@ mod tests {
         assert!(w.try_acquire(Instant::now()).is_err());
     }
 
-    fn provider(name: &str, rpm: usize, enabled: bool) -> Provider {
-        Provider {
-            name: name.into(),
-            base_url: format!("http://{name}.test"),
-            protocol: Protocol::default(),
-            keys: vec![ProviderKey {
-                key: format!("{name}-key"),
-                enabled,
-                rpm,
-                owner: "admin".into(),
-            }],
-            no_v1: false,
-        }
-    }
+    // fn provider(name: &str, rpm: usize, enabled: bool) -> Provider {
+    //     Provider {
+    //         name: name.into(),
+    //         base_url: format!("http://{name}.test"),
+    //         protocol: Protocol::default(),
+    //         keys: vec![ProviderKey {
+    //             key: format!("{name}-key"),
+    //             enabled,
+    //             rpm,
+    //             owner: "admin".into(),
+    //         }],
+    //         no_v1: false,
+    //     }
+    // }
 
     /*
     #[test]
