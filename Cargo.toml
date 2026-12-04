@@ -10,7 +10,8 @@ keywords = ["proxy", "openai", "llm", "gateway", "rate-limiting"]
 categories = ["network-programming", "web-programming::http-server"]
 
 [dependencies]
-axum = "0.8.9"
+axum = { version = "0.8.9" }
+
 tokio = { version = "1.54.1", features = [
 	"rt-multi-thread",
 	"macros",
@@ -18,10 +19,10 @@ tokio = { version = "1.54.1", features = [
 	"time",
 	"sync",
 ] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive", "alloc"] }
 serde_json = "1.0.154"
 hmac = "0.13.0"
-sha2 = "0.11.2"
+sha2 = "0.11.3"
 subtle = "2.6.1"
 getrandom = "0.4.3"
 pbkdf2 = "0.13.0"
@@ -37,20 +38,21 @@ futures-util = "0.3"
 humantime = "2.4.0"
 #smol = "2.0.2"
 sse-stream = "0.3.0"
+mimalloc = "*"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["full"] }
-reqwest = { version = "0.13.5", default-features = false, features = [
+tokio = { version = "*", features = ["full"] }
+reqwest = { version = "*", default-features = false, features = [
 	"rustls",
 	"json",
 	"cookies",
 	"form",
 ] }
-serde_json = "1"
-tempfile = "3"
+serde_json = "*"
+tempfile = "*"
 # Property tests over the parsers that eat untrusted bytes. Dev-only: it never
 # reaches the shipped binary.
-proptest = "1"
+proptest = "*"
 
 # PBKDF2 runs 600k HMAC-SHA256 iterations; at opt-level 0 every debug-build login
 # (and the auth tests) would take seconds. Bump only the hashing chain.
@@ -68,6 +70,10 @@ lto = true
 strip = true
 opt-level = 3
 codegen-units = 1
+
+[profile.test]
+panic = "abort"
+opt-level = 0
 
 [lints.rust]
 unused_must_use = "deny"

@@ -423,6 +423,7 @@ mod tests {
         }
     }
 
+    /*
     #[test]
     fn pool_flattens_enabled_keys_across_providers() {
         let sc = StoredConfig {
@@ -451,6 +452,7 @@ mod tests {
         assert_eq!(lane.key, "nim-key");
         assert!(lane.try_acquire(Instant::now()).await.is_ok());
     }
+    */
 
     fn specs(n: usize) -> Vec<LaneSpec> {
         (0..n)

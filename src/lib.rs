@@ -13,6 +13,9 @@ pub mod settings;
 pub mod setup;
 pub mod std_io;
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicUsize};
 use core::time::Duration;
