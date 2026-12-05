@@ -4,12 +4,14 @@
 //! token bucket.
 
 use alloc::collections::VecDeque;
+use alloc::sync::Arc;
+use arc_swap::ArcSwap;
 use core::fmt::Display;
 use core::hash::{Hash, Hasher};
 use core::time::Duration;
 use std::hash::DefaultHasher;
+use std::sync::Mutex;
 use std::time::Instant;
-use tokio::sync::Mutex;
 
 use crate::config::{Protocol, StoredConfig};
 
@@ -22,7 +24,7 @@ pub const JITTER_MARGIN: Duration = Duration::from_secs(1);
 
 /// Exact "N requests per rolling `window`" limiter. Time is injected so behavior
 /// is deterministically testable without real waiting.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SlidingWindow {
     limit: usize,
     window: Duration,
@@ -52,9 +54,13 @@ impl SlidingWindow {
     }
 
     /// Hits still inside the window — how much of this key's budget is spent.
-    pub fn load(&mut self, now: Instant) -> usize {
-        self.prune(now);
-        self.hits.len()
+    #[must_use]
+    pub fn load(&self, now: Instant) -> usize {
+        let cutoff = now.checked_sub(self.window);
+        match cutoff {
+            Some(c) => self.hits.iter().filter(|&&t| t > c).count(),
+            None => self.hits.len(),
+        }
     }
 
     /// Grant a slot at `now`, or report when the next slot frees.
@@ -100,8 +106,8 @@ impl From<&Lane> for LaneSkeleton {
     }
 }
 
-impl From<&&Lane> for LaneSkeleton {
-    fn from(&lane: &&Lane) -> Self {
+impl From<&Arc<Lane>> for LaneSkeleton {
+    fn from(lane: &Arc<Lane>) -> Self {
         LaneSkeleton {
             base_url: lane.base_url.clone(),
             key: lane.key.clone(),
@@ -136,14 +142,14 @@ pub struct Lane {
     pub rpm: usize,
     pub protocol: Protocol,
     pub no_v1: bool,
-    limiter: Mutex<SlidingWindow>,
-    pub cooldown_until: Mutex<Option<Instant>>,
+    limiter: ArcSwap<SlidingWindow>,
+    cooldown_until: Mutex<Option<Instant>>,
 }
 
 impl Lane {
     fn new(spec: LaneSpec, window: Duration) -> Self {
         Self {
-            limiter: Mutex::new(SlidingWindow::new(spec.rpm, window)),
+            limiter: ArcSwap::from_pointee(SlidingWindow::new(spec.rpm, window)),
             cooldown_until: Mutex::new(None),
             model: spec.model,
             provider: spec.provider,
@@ -158,25 +164,38 @@ impl Lane {
     /// Take this lane out of rotation until `until`. A key that just answered 429
     /// or 5xx will answer the same way to the next request, so the rebuff has to
     /// be remembered by the pool rather than only by the request that found it.
-    pub async fn bench(&self, until: Instant) {
-        let mut saved_cooldown = self.cooldown_until.lock().await;
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal mutex is poisoned.
+    pub fn bench(&self, until: Instant) {
+        let mut saved_cooldown = self.cooldown_until.lock().unwrap();
         // Never shorten a bench already in force: concurrent failures on the same
         // lane must not let a smaller backoff cancel a larger one.
         *saved_cooldown = Some(saved_cooldown.map_or(until, |current| current.max(until)));
     }
 
-    pub async fn is_benched(&self, now: Instant) -> bool {
+    /// # Panics
+    ///
+    /// Panics if the internal mutex is poisoned.
+    #[must_use]
+    pub fn is_benched(&self, now: Instant) -> bool {
         self.cooldown_until
             .lock()
-            .await
+            .unwrap()
             .is_some_and(|until| until > now)
     }
 
     /// When this lane's cooldown ends, if it is benched right now.
-    pub async fn cooldown_ends(&self, now: Instant) -> Option<Instant> {
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal mutex is poisoned.
+    #[must_use]
+    pub fn cooldown_ends(&self, now: Instant) -> Option<Instant> {
         self.cooldown_until
             .lock()
-            .await
+            .unwrap()
             .filter(|&until| until > now)
     }
 
@@ -185,22 +204,33 @@ impl Lane {
     /// # Errors
     ///
     /// Returns `Err(retry_at)` when this lane's window is saturated.
-    pub async fn try_acquire(&self, now: Instant) -> Result<(), Instant> {
-        self.limiter.lock().await.try_acquire(now)
+    pub fn try_acquire(&self, now: Instant) -> Result<(), Instant> {
+        let mut outcome = Ok(());
+        self.limiter.rcu(|old| {
+            let mut next = (**old).clone();
+            outcome = next.try_acquire(now);
+            next
+        });
+        outcome
     }
 
     /// Spent budget in the current window, for picking the least-loaded lane.
-    pub async fn load(&self, now: Instant) -> usize {
-        self.limiter.lock().await.load(now)
+    #[must_use]
+    pub fn load(&self, now: Instant) -> usize {
+        self.limiter.load().load(now)
     }
 
     /// Adopt another lane's spent budget and cooldown. Only the hits are copied,
     /// not the limit, so a key whose rpm was just lowered is held to the new
     /// figure immediately rather than from the next window.
-    async fn carry_from(&self, old: &Lane) {
-        let hits = old.limiter.lock().await.hits.clone();
-        self.limiter.lock().await.hits = hits;
-        *self.cooldown_until.lock().await = *old.cooldown_until.lock().await;
+    fn carry_from(&self, old: &Lane) {
+        let old_limiter = old.limiter.load();
+        self.limiter.rcu(|current| {
+            let mut next = (**current).clone();
+            next.hits.clone_from(&old_limiter.hits);
+            next
+        });
+        *self.cooldown_until.lock().unwrap() = *old.cooldown_until.lock().unwrap();
     }
 
     pub fn to_string_brief(&self) -> String {
@@ -262,7 +292,7 @@ pub fn lane_specs(sc: &StoredConfig) -> Vec<LaneSpec> {
 
 #[derive(Debug)]
 pub struct Pool {
-    lanes: Vec<Lane>,
+    lanes: Vec<Arc<Lane>>,
     window: Duration,
 }
 
@@ -284,7 +314,10 @@ impl Pool {
     #[must_use]
     pub fn with_window(specs: Vec<LaneSpec>, window: Duration) -> Self {
         Self {
-            lanes: specs.into_iter().map(|s| Lane::new(s, window)).collect(),
+            lanes: specs
+                .into_iter()
+                .map(|s| Arc::new(Lane::new(s, window)))
+                .collect(),
             window,
         }
     }
@@ -297,22 +330,22 @@ impl Pool {
     /// precisely when someone is editing settings, because they are at capacity
     /// and adding keys. A key is matched by provider and secret, so renaming or
     /// reordering keeps its state and a genuinely new key starts clean.
-    pub async fn rebuild(&self, specs: Vec<LaneSpec>) -> Self {
-        let mut lanes = Vec::new();
-
-        for lane in specs.into_iter().map(async |spec| {
-            let lane = Lane::new(spec, self.window);
-            if let Some(old) = self
-                .lanes
-                .iter()
-                .find(|l| l.provider == lane.provider && l.key == lane.key)
-            {
-                lane.carry_from(old).await;
-            }
-            lane
-        }) {
-            lanes.push(lane.await);
-        }
+    #[must_use]
+    pub fn rebuild(&self, specs: Vec<LaneSpec>) -> Self {
+        let lanes = specs
+            .into_iter()
+            .map(|spec| {
+                let lane = Lane::new(spec, self.window);
+                if let Some(old) = self
+                    .lanes
+                    .iter()
+                    .find(|l| l.provider == lane.provider && l.key == lane.key)
+                {
+                    lane.carry_from(old);
+                }
+                Arc::new(lane)
+            })
+            .collect();
 
         Self {
             lanes,
@@ -342,7 +375,7 @@ impl Pool {
     }
 
     #[must_use]
-    pub fn lanes(&self) -> &[Lane] {
+    pub fn lanes(&self) -> &[Arc<Lane>] {
         &self.lanes
     }
 
@@ -384,7 +417,7 @@ impl Pool {
 }
 
 /// A hot-swappable pool handle: settings can replace the pool without a restart.
-pub type PoolHandle = alloc::sync::Arc<tokio::sync::RwLock<Pool>>;
+pub type PoolHandle = alloc::sync::Arc<arc_swap::ArcSwap<Pool>>;
 
 #[cfg(test)]
 mod tests {
@@ -513,78 +546,74 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_benched_lane_is_out_of_rotation_until_its_cooldown_expires() {
+    #[test]
+    fn a_benched_lane_is_out_of_rotation_until_its_cooldown_expires() {
         let pool = Pool::new(specs(1));
         let lane = &pool.lanes()[0];
         let now = Instant::now();
-        lane.bench(now + Duration::from_secs(5)).await;
-        assert!(lane.is_benched(now).await);
-        assert!(!lane.is_benched(now + Duration::from_secs(6)).await);
+        lane.bench(now + Duration::from_secs(5));
+        assert!(lane.is_benched(now));
+        assert!(!lane.is_benched(now + Duration::from_secs(6)));
     }
 
     /// Two requests can discover the same sick key at once. The shorter of their
     /// two backoffs must not cancel the longer one already in force.
-    #[tokio::test]
-    async fn benching_a_lane_again_never_shortens_its_cooldown() {
+    #[test]
+    fn benching_a_lane_again_never_shortens_its_cooldown() {
         let pool = Pool::new(specs(1));
         let lane = &pool.lanes()[0];
         let now = Instant::now();
-        lane.bench(now + Duration::from_secs(30)).await;
-        lane.bench(now + Duration::from_secs(2)).await;
-        assert!(lane.is_benched(now + Duration::from_secs(10)).await);
+        lane.bench(now + Duration::from_secs(30));
+        lane.bench(now + Duration::from_secs(2));
+        assert!(lane.is_benched(now + Duration::from_secs(10)));
     }
 
     /// A settings save must not hand every key a fresh rate window. Without
     /// carryover, editing anything at all lets the very next requests exceed the
     /// provider's limit — and editing settings is exactly what someone does while
     /// they are already at capacity and trying to add keys.
-    #[tokio::test]
-    async fn a_rebuilt_pool_keeps_each_kept_keys_spent_budget() {
+    #[test]
+    fn a_rebuilt_pool_keeps_each_kept_keys_spent_budget() {
         let pool = Pool::with_window(specs(2), Duration::from_secs(60));
         let now = Instant::now();
         for _ in 0..3 {
-            assert!(pool.lanes()[0].try_acquire(now).await.is_ok());
+            assert!(pool.lanes()[0].try_acquire(now).is_ok());
         }
-        assert_eq!(pool.lanes()[0].load(now).await, 3);
+        assert_eq!(pool.lanes()[0].load(now), 3);
 
-        let rebuilt = pool.rebuild(specs(2)).await;
+        let rebuilt = pool.rebuild(specs(2));
         assert_eq!(
-            rebuilt.lanes()[0].load(now).await,
+            rebuilt.lanes()[0].load(now),
             3,
             "the spent budget must survive the swap"
         );
         assert_eq!(
-            rebuilt.lanes()[1].load(now).await,
+            rebuilt.lanes()[1].load(now),
             0,
             "an untouched key is unaffected"
         );
     }
 
-    #[tokio::test]
-    async fn a_rebuilt_pool_keeps_a_benched_lane_benched() {
+    #[test]
+    fn a_rebuilt_pool_keeps_a_benched_lane_benched() {
         let pool = Pool::with_window(specs(1), Duration::from_secs(60));
         let now = Instant::now();
-        pool.lanes()[0].bench(now + Duration::from_secs(30)).await;
-        assert!(
-            pool.rebuild(specs(1)).await.lanes()[0]
-                .is_benched(now)
-                .await
-        );
+        pool.lanes()[0].bench(now + Duration::from_secs(30));
+        assert!(pool.rebuild(specs(1)).lanes()[0].is_benched(now));
     }
 
-    #[tokio::test]
-    async fn a_newly_added_key_starts_with_a_clean_window() {
+    #[test]
+    fn a_newly_added_key_starts_with_a_clean_window() {
         let pool = Pool::with_window(specs(1), Duration::from_secs(60));
         let now = Instant::now();
-        assert!(pool.lanes()[0].try_acquire(now).await.is_ok());
-        let grown = pool.rebuild(specs(2)).await;
+        assert!(pool.lanes()[0].try_acquire(now).is_ok());
+        let grown = pool.rebuild(specs(2));
         assert_eq!(
-            grown.lanes()[0].load(now).await,
+            grown.lanes()[0].load(now),
             1,
             "the existing key carries over"
         );
-        assert_eq!(grown.lanes()[1].load(now).await, 0, "the new key is fresh");
+        assert_eq!(grown.lanes()[1].load(now), 0, "the new key is fresh");
     }
 
     /// Affinity is keyed on lane identity, not lane index, so a pool rebuild that

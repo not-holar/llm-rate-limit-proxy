@@ -20,7 +20,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicUsize};
 use core::time::Duration;
 use std::collections::HashMap;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::Mutex;
 
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
@@ -72,11 +72,11 @@ pub struct AppState {
 
 /// This process's per-model counters, in the shape the ledger folds onto its
 /// persisted baseline.
-async fn per_model_usage(state: &Arc<AppState>) -> Vec<(String, ledger::Usage)> {
+fn per_model_usage(state: &Arc<AppState>) -> Vec<(String, ledger::Usage)> {
     state
         .metrics
         .stats()
-        .await
+        .unwrap_or_default()
         .models
         .into_iter()
         .map(|m| {
@@ -98,7 +98,7 @@ async fn per_model_usage(state: &Arc<AppState>) -> Vec<(String, ledger::Usage)> 
 /// lagging up to five minutes behind — the difference is invisible on a long
 /// view and glaring when someone opens the tab right after a big session.
 async fn api_savings(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    state.ledger.absorb(&per_model_usage(&state).await).await;
+    state.ledger.absorb(&per_model_usage(&state)).await;
     let rates = {
         let store = state.store.lock().await;
         store.settings.model_rates.clone()
@@ -110,13 +110,21 @@ async fn api_savings(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 }
 
 async fn metrics_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    (
-        [(
-            axum::http::header::CONTENT_TYPE,
-            "text/plain; version=0.0.4",
-        )],
-        state.metrics.render().await,
-    )
+    match state.metrics.render() {
+        Ok(rendered) => (
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "text/plain; version=0.0.4",
+            )],
+            rendered,
+        )
+            .into_response(),
+        Err(_) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "metrics mutex poisoned",
+        )
+            .into_response(),
+    }
 }
 
 async fn api_history(
@@ -129,8 +137,15 @@ async fn api_history(
     Json(state.history.range(from, to, 500).await)
 }
 
-async fn api_stats(State(state): State<Arc<AppState>>) -> Json<metrics::Stats> {
-    Json(state.metrics.stats().await)
+async fn api_stats(State(state): State<Arc<AppState>>) -> Response {
+    match state.metrics.stats() {
+        Ok(stats) => Json(stats).into_response(),
+        Err(_) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": "metrics mutex poisoned"})),
+        )
+            .into_response(),
+    }
 }
 
 /// Models currently held back by provider-side pressure. Separate from rate
@@ -145,7 +160,7 @@ async fn api_pressure(State(state): State<Arc<AppState>>) -> Json<serde_json::Va
 
 /// Live bootstrap config for the dashboard (pool shape, capacity, uptime).
 async fn dash_config(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    let pool = state.pool.read().await;
+    let pool = state.pool.load();
     Json(serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "lanes": pool.len(),
@@ -198,7 +213,7 @@ async fn source_allowlist(
     if net::permitted(&rules, peer.ip()) {
         next.run(req).await
     } else {
-        state.metrics.record_event("blocked_source").await;
+        let _ = state.metrics.record_event("blocked_source");
         (
             axum::http::StatusCode::FORBIDDEN,
             Json(serde_json::json!({
@@ -325,10 +340,9 @@ pub async fn run() {
     let provider_window = env_or("LLM_RATE_LIMIT_PROXY_PROVIDER_WINDOW_MS", "")
         .parse::<u64>()
         .map_or(pool::PROVIDER_WINDOW, Duration::from_millis);
-    let pool: pool::PoolHandle = Arc::new(RwLock::new(pool::Pool::for_provider_window(
-        pool::lane_specs(&stored),
-        provider_window,
-    )));
+    let pool: pool::PoolHandle = Arc::new(arc_swap::ArcSwap::from_pointee(
+        pool::Pool::for_provider_window(pool::lane_specs(&stored), provider_window),
+    ));
     let http = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         // No overall timeout: generations can stream for a long time.
@@ -368,15 +382,11 @@ pub async fn run() {
         .max(1);
         tokio::spawn(async move {
             loop {
-                history
-                    .append(unix_now(), sampled.metrics.total().await)
-                    .await;
+                let total = sampled.metrics.total().unwrap_or(0);
+                history.append(unix_now(), total).await;
                 // Same tick, because both answer "what has happened here" and a
                 // separate timer would only add a second thing to reason about.
-                sampled
-                    .ledger
-                    .absorb(&per_model_usage(&sampled).await)
-                    .await;
+                sampled.ledger.absorb(&per_model_usage(&sampled)).await;
                 tokio::time::sleep(Duration::from_secs(sample_secs)).await;
             }
         });

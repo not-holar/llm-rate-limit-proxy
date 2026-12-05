@@ -58,7 +58,7 @@ impl Dispatcher {
     ) -> Option<Permit> {
         loop {
             let fifo = self.gate.lock().await;
-            let pool = self.pool.read().await;
+            let pool = self.pool.load();
             let now = Instant::now();
             let mut soonest: Option<Instant> = None;
             let mut eligible = false;
@@ -77,14 +77,14 @@ impl Dispatcher {
                 // A lane the provider told us to back off from stays out of
                 // rotation until its cooldown ends, but still counts as eligible
                 // so an all-benched pool waits instead of reporting itself empty.
-                if let Some(until) = lane.cooldown_ends(now).await {
+                if let Some(until) = lane.cooldown_ends(now) {
                     soonest = Some(soonest.map_or(until, |s: Instant| s.min(until)));
                     continue;
                 }
-                let load = lane.load(now).await;
+                let load = lane.load(now);
                 if load < lane.rpm {
                     with_room.push((load, idx));
-                } else if let Err(retry_at) = lane.try_acquire(now).await {
+                } else if let Err(retry_at) = lane.try_acquire(now) {
                     // A saturated lane records nothing, so this only reads its clock.
                     soonest = Some(soonest.map_or(retry_at, |s: Instant| s.min(retry_at)));
                 }
@@ -98,7 +98,7 @@ impl Dispatcher {
                 .or_else(|| with_room.iter().min().map(|&(_, i)| i));
             if let Some(idx) = choice {
                 let lane = &pool.lanes()[idx];
-                if lane.try_acquire(now).await.is_ok() {
+                if lane.try_acquire(now).is_ok() {
                     return Some(Permit {
                         lane_idx: idx,
                         provider: lane.provider.clone(),
@@ -127,7 +127,6 @@ mod tests {
     use super::*;
     use crate::pool::{LaneSpec, Pool};
     use alloc::sync::Arc;
-    use tokio::sync::RwLock;
 
     fn spec(name: &str, rpm: usize) -> LaneSpec {
         LaneSpec {
@@ -142,7 +141,7 @@ mod tests {
     }
 
     fn handle(pool: Pool) -> PoolHandle {
-        Arc::new(RwLock::new(pool))
+        Arc::new(arc_swap::ArcSwap::from_pointee(pool))
     }
 
     #[tokio::test]
@@ -191,9 +190,7 @@ mod tests {
     #[tokio::test]
     async fn a_benched_lane_is_skipped_for_a_healthy_one() {
         let pool = Pool::with_window(vec![spec("a", 40), spec("b", 40)], Duration::from_secs(60));
-        pool.lanes()[0]
-            .bench(Instant::now() + Duration::from_secs(30))
-            .await;
+        pool.lanes()[0].bench(Instant::now() + Duration::from_secs(30));
         let d = Dispatcher::new(handle(pool));
         for _ in 0..3 {
             assert_eq!(
@@ -207,9 +204,7 @@ mod tests {
     #[tokio::test]
     async fn every_lane_benched_waits_out_the_cooldown_rather_than_failing() {
         let pool = Pool::with_window(vec![spec("a", 40)], Duration::from_secs(60));
-        pool.lanes()[0]
-            .bench(Instant::now() + Duration::from_millis(200))
-            .await;
+        pool.lanes()[0].bench(Instant::now() + Duration::from_millis(200));
         let d = Dispatcher::new(handle(pool));
         let t0 = Instant::now();
         assert_eq!(d.acquire().await.lane_idx, 0);

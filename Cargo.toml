@@ -39,6 +39,7 @@ humantime = "2.4.0"
 #smol = "2.0.2"
 sse-stream = "0.3.0"
 mimalloc = "*"
+arc-swap = "*"
 
 [dev-dependencies]
 tokio = { version = "*", features = ["full"] }
@@ -80,6 +81,7 @@ unused_must_use = "deny"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
+similar_names = "allow"
 std_instead_of_core = "warn"
 std_instead_of_alloc = "warn"
 alloc_instead_of_core = "warn"

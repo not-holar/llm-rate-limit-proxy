@@ -235,7 +235,7 @@ struct RecordArgs {
     started: Instant,
 }
 
-async fn record(
+fn record(
     state: &AppState,
     RecordArgs {
         client,
@@ -246,10 +246,9 @@ async fn record(
         virtual_model,
     }: RecordArgs,
 ) {
-    state
+    let _ = state
         .metrics
-        .record_request(&client, &virtual_model, status.into())
-        .await;
+        .record_request(&client, &virtual_model, status.into());
     // Which key carried it. For a key-rotation proxy this is the one field that
     // answers "is rotation actually spreading load", and its absence hides a
     // pool quietly collapsing onto one key.
@@ -270,7 +269,7 @@ async fn record(
 /// Take the rebuffed lane out of rotation for as long as the provider asked, or
 /// a short default. A key that just answered 429 will answer the same way to the
 /// next request, so without this every request pays to rediscover it.
-async fn bench_lane(
+fn bench_lane(
     state: &AppState,
     lane: &Lane,
     // model: &str,
@@ -280,8 +279,8 @@ async fn bench_lane(
 ) {
     let cooldown = cooldown.unwrap_or(DEFAULT_BENCH);
 
-    lane.bench(Instant::now() + cooldown).await;
-    state.metrics.record_event("lane_benched").await;
+    lane.bench(Instant::now() + cooldown);
+    let _ = state.metrics.record_event("lane_benched");
     // Retries are invisible in the access log, which only records how a
     // request finally ended. Without this line an operator can see that the
     // governor engaged but has no way to count the pushback behind it.
@@ -570,7 +569,7 @@ pub async fn handle(
         .or_else(|| headers.get("x-api-key").and_then(|v| v.to_str().ok()))
         .and_then(|k| auth::verify_client_key(k, &clients));
     let Some(client) = client else {
-        state.metrics.record_event("unauthorized").await;
+        let _ = state.metrics.record_event("unauthorized");
         return err(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
@@ -578,7 +577,7 @@ pub async fn handle(
         );
     };
 
-    if state.pool.read().await.is_empty() {
+    if state.pool.load().is_empty() {
         return err(
             StatusCode::SERVICE_UNAVAILABLE,
             "no_capacity",
@@ -591,7 +590,7 @@ pub async fn handle(
     // paid. The guard rides the whole request and frees its slot on drop.
     let max_inflight = { state.store.lock().await.settings.max_inflight };
     let Some(inflight_guard) = try_admit(&state.inflight, max_inflight) else {
-        state.metrics.record_event("shed").await;
+        let _ = state.metrics.record_event("shed");
         return overloaded();
     };
 
@@ -642,8 +641,7 @@ pub async fn handle(
                 lane: None,
                 started: t0,
             },
-        )
-        .await;
+        );
         return Json(serde_json::json!({
             "default_generation_settings": { "n_ctx": n_ctx },
             "n_ctx": n_ctx,
@@ -692,10 +690,9 @@ pub async fn handle(
             .get("max_tokens")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
-        state
+        let _ = state
             .metrics
-            .record_shape(&client, n("messages"), n("tools"), max_tok, temp_x100)
-            .await;
+            .record_shape(&client, n("messages"), n("tools"), max_tok, temp_x100);
     }
 
     let client_is_sse = parsed.as_ref().is_some_and(wants_stream);
@@ -741,8 +738,8 @@ pub async fn handle(
 
             let sse = match with_deadline(deadline, handle_core(core_args)).await {
                 None => {
-                    state.metrics.record_event("deadline").await;
-                    record(&state, deadline_record_args).await;
+                    let _ = state.metrics.record_event("deadline");
+                    record(&state, deadline_record_args);
 
                     sse_error(StatusCode::GATEWAY_TIMEOUT.into())
                 }
@@ -760,8 +757,8 @@ pub async fn handle(
 
         match with_deadline(deadline, handle_core(core_args)).await {
             None => {
-                state.metrics.record_event("deadline").await;
-                record(&state, deadline_record_args).await;
+                let _ = state.metrics.record_event("deadline");
+                record(&state, deadline_record_args);
 
                 deadline_exceeded()
             }
@@ -832,18 +829,52 @@ async fn handle_core(
 
     // let mut excluded: HashSet<LaneSkeleton> = HashSet::default();
 
+    let pool = state.pool.clone();
+
     'attempt: loop {
         tokio::task::yield_now().await;
 
-        let pool = state.pool.read().await;
-        let eligible_lanes = pool
-            .lanes()
-            .iter()
-            // .filter(|&x| !excluded.contains(&x.into()))
-            .collect::<Vec<_>>();
+        let Some(alias) = ({
+            let aliases = &state.store.lock().await.aliases;
+            aliases.iter().find(|a| a.name == virtual_model).cloned()
+        }) else {
+            eprintln!("[{client}] Virtual model not found: {virtual_model}");
+
+            let headers = HeaderMap::new();
+
+            let body = serde_json::to_vec(&serde_json::json!({
+                "error": {
+                    "message": format!("virtual model not found: {virtual_model}"),
+                    "code": "unknown_model"
+                }
+            }))
+            .unwrap_or_default()
+            .into();
+
+            return (Some(headers), body);
+        };
+
+        // let mut excluded: HashSet<LaneSkeleton> = HashSet::default();
+
+        let eligible_lanes = {
+            state
+                .pool
+                .load()
+                .lanes()
+                .iter()
+                .filter(|lane| {
+                    alias
+                        .targets
+                        .iter()
+                        .any(|t| t.provider == lane.provider && t.model == lane.model)
+                })
+                .cloned()
+                // .filter(|&x| !excluded.contains(&x.into()))
+                .collect::<Vec<_>>()
+        };
+
         let best_lane = select_best_lane(eligible_lanes.as_slice(), Instant::now())
-            .await
-            .and_then(|(a, b)| eligible_lanes.get(a).map(|&x| (x, b)));
+            .and_then(|(a, b)| eligible_lanes.get(a).map(|x| (x, b)));
 
         let Some((lane, cooldown_until)) = best_lane else {
             // avoid spinlocking if somehow no models with cooldowns are available.
@@ -881,10 +912,9 @@ async fn handle_core(
             continue 'attempt; // no eligible lane for this target
         };
 
-        state
+        let _ = state
             .metrics
-            .record_queue_wait(Instant::now().saturating_duration_since(queued_at))
-            .await;
+            .record_queue_wait(Instant::now().saturating_duration_since(queued_at));
 
         eprintln!("[{client}] Trying {}", lane.to_string_brief());
 
@@ -914,9 +944,10 @@ async fn handle_core(
         if elapsed.as_secs() > 7 * 60 {
             let cooldown = elapsed.saturating_mul(2);
 
-            state.metrics.record_event("deadline").await;
+            let _ = state.metrics.record_event("deadline");
 
             for matching_lane in pool
+                .load()
                 .lanes()
                 .iter()
                 // no need to bench fully excluded lanes
@@ -929,8 +960,7 @@ async fn handle_core(
                     StatusCode::GATEWAY_TIMEOUT,
                     Some(cooldown),
                     &client,
-                )
-                .await;
+                );
             }
         }
 
@@ -947,8 +977,7 @@ async fn handle_core(
                     StatusCode::BAD_GATEWAY,
                     Some(DEFAULT_BENCH_ON_ERROR),
                     &client,
-                )
-                .await;
+                );
 
                 eprintln!("[{client}] ⚠️ Hit an error: {e}");
                 continue 'attempt;
@@ -1014,8 +1043,7 @@ async fn handle_core(
                                     .clamp(Duration::from_mins(2), Duration::from_hours(24)),
                             ),
                             &client,
-                        )
-                        .await;
+                        );
 
                         continue 'attempt;
                     }
@@ -1049,18 +1077,15 @@ async fn handle_core(
                                         .is_some_and(|x| *x == json!("message_stop")))
                             {
                                 if let Some(first_token_time) = first_token_time.get() {
-                                    state
-                                        .metrics
-                                        .record_ttft(
-                                            &virtual_model,
-                                            u64::try_from(
-                                                first_token_time
-                                                    .saturating_duration_since(upstream_at)
-                                                    .as_millis(),
-                                            )
-                                            .unwrap_or(u64::MAX),
+                                    let _ = state.metrics.record_ttft(
+                                        &virtual_model,
+                                        u64::try_from(
+                                            first_token_time
+                                                .saturating_duration_since(upstream_at)
+                                                .as_millis(),
                                         )
-                                        .await;
+                                        .unwrap_or(u64::MAX),
+                                    );
                                 }
 
                                 break Ok(buffer.freeze());
@@ -1091,9 +1116,10 @@ async fn handle_core(
             if elapsed.as_secs() > 7 * 60 {
                 let cooldown = elapsed.saturating_mul(2);
 
-                state.metrics.record_event("deadline").await;
+                let _ = state.metrics.record_event("deadline");
 
                 for matching_lane in pool
+                    .load()
                     .lanes()
                     .iter()
                     // no need to bench fully excluded lanes
@@ -1106,8 +1132,7 @@ async fn handle_core(
                         StatusCode::GATEWAY_TIMEOUT,
                         Some(cooldown),
                         &client,
-                    )
-                    .await;
+                    );
                 }
             }
 
@@ -1130,8 +1155,7 @@ async fn handle_core(
                                     StatusCode::BAD_GATEWAY,
                                     Some(DEFAULT_BENCH_ON_ERROR),
                                     &client,
-                                )
-                                .await;
+                                );
 
                                 continue 'attempt;
                             }
@@ -1143,18 +1167,15 @@ async fn handle_core(
                             // could first have seen anything — but the speed calculation has
                             // to span the whole upstream exchange, not the part after
                             // headers, which is why that column read zero.
-                            state
-                                .metrics
-                                .record_ttft(
-                                    &virtual_model,
-                                    u64::try_from(
-                                        Instant::now()
-                                            .saturating_duration_since(upstream_at)
-                                            .as_millis(),
-                                    )
-                                    .unwrap_or(u64::MAX),
+                            let _ = state.metrics.record_ttft(
+                                &virtual_model,
+                                u64::try_from(
+                                    Instant::now()
+                                        .saturating_duration_since(upstream_at)
+                                        .as_millis(),
                                 )
-                                .await;
+                                .unwrap_or(u64::MAX),
+                            );
 
                             Ok(payload)
                         } else {
@@ -1183,20 +1204,17 @@ async fn handle_core(
         match payload {
             // All is well, forward to the client
             Ok(payload) => {
-                state
-                    .metrics
-                    .record_latency(
-                        &virtual_model,
-                        u64::try_from(
-                            Instant::now()
-                                .saturating_duration_since(upstream_at)
-                                .as_millis(),
-                        )
-                        .unwrap_or(u64::MAX),
+                let _ = state.metrics.record_latency(
+                    &virtual_model,
+                    u64::try_from(
+                        Instant::now()
+                            .saturating_duration_since(upstream_at)
+                            .as_millis(),
                     )
-                    .await;
+                    .unwrap_or(u64::MAX),
+                );
 
-                state.metrics.record_lane(&permit.provider).await;
+                let _ = state.metrics.record_lane(&permit.provider);
 
                 record(
                     &state,
@@ -1205,11 +1223,10 @@ async fn handle_core(
                         virtual_model,
                         path,
                         status: StatusCode::OK,
-                        lane: Some(lane.into()),
+                        lane: Some((lane).into()),
                         started: request_started,
                     },
-                )
-                .await;
+                );
 
                 if client_is_sse != upstream_is_sse {
                     eprintln!(
@@ -1292,22 +1309,22 @@ async fn handle_core(
 
                 if is_retryable(status.into()) {
                     // Bench the lane on retryable.
-                    bench_lane(&state, lane, status, Some(cooldown), &client).await;
+                    bench_lane(&state, lane, status, Some(cooldown), &client);
 
                     if status == StatusCode::SERVICE_UNAVAILABLE {
                         // if the model is currently overloaded, bench all other lanes with
                         // the same model and provider
                         for matching_lane in pool
+                            .load()
                             .lanes()
                             .iter()
                             // do not bench the exact same lane we're on (and already benched a couple of lines above) again
-                            .filter(|&x| !core::ptr::eq(x, lane))
+                            .filter(|&x| !core::ptr::eq(Arc::as_ptr(x), Arc::as_ptr(lane)))
                             // no need to bench fully excluded lanes
                             // .filter(|&x| !excluded.contains(&x.into()))
                             .filter(|&x| x.model == lane.model && x.provider == lane.provider)
                         {
-                            bench_lane(&state, matching_lane, status, Some(cooldown), &client)
-                                .await;
+                            bench_lane(&state, matching_lane, status, Some(cooldown), &client);
                         }
                     }
                 } else {
@@ -1327,8 +1344,7 @@ async fn handle_core(
                         status,
                         Some(Duration::from_hours(48)),
                         &client,
-                    )
-                    .await;
+                    );
                 }
 
                 state
@@ -1352,20 +1368,21 @@ async fn handle_core(
     }
 }
 
-async fn select_best_lane(lanes: &[&Lane], now: Instant) -> Option<(usize, Option<Instant>)> {
+fn select_best_lane(lanes: &[Arc<Lane>], now: Instant) -> Option<(usize, Option<Instant>)> {
     #[derive(Debug)]
     struct LaneRankCooldown {
         rank: usize,
         cooldown_until: Option<Instant>,
     }
 
-    let mut all = Vec::new();
-    for (rank, lane) in lanes.iter().enumerate() {
-        all.push(LaneRankCooldown {
+    let all = lanes
+        .iter()
+        .enumerate()
+        .map(|(rank, lane)| LaneRankCooldown {
             rank,
-            cooldown_until: lane.cooldown_ends(now).await,
-        });
-    }
+            cooldown_until: lane.cooldown_ends(now),
+        })
+        .collect::<Vec<_>>();
 
     let best_time = all
         .iter()

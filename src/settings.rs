@@ -55,10 +55,10 @@ async fn apply(state: &Arc<AppState>) -> Result<(), String> {
     };
     config::save(&state.data_dir, &snapshot)?;
     let rebuilt = {
-        let current = state.pool.read().await;
-        current.rebuild(specs).await
+        let current = state.pool.load();
+        current.rebuild(specs)
     };
-    *state.pool.write().await = rebuilt;
+    state.pool.store(alloc::sync::Arc::new(rebuilt));
     Ok(())
 }
 
