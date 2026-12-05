@@ -73,7 +73,6 @@ opt-level = 3
 codegen-units = 1
 
 [profile.test]
-panic = "abort"
 opt-level = 0
 
 [lints.rust]
