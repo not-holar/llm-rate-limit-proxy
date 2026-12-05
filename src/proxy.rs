@@ -743,12 +743,13 @@ pub async fn handle(
 
                     sse_error(StatusCode::GATEWAY_TIMEOUT.into())
                 }
-                Some((_, full_sse_history)) => full_sse_history,
+                Some((StatusCode::OK, _, full_sse_history)) => full_sse_history,
+                Some((status, _, _)) => sse_error(status.into()),
             };
 
-            let _ = tx.send(Ok(sse)).await;
-
             heartbeat_task.abort();
+
+            let _ = tx.send(Ok(sse)).await;
         });
 
         Response::new(Body::from_stream(ReceiverStream::new(rx)))
@@ -762,7 +763,7 @@ pub async fn handle(
 
                 deadline_exceeded()
             }
-            Some((headers, body)) => {
+            Some((status, headers, body)) => {
                 let mut response = Response::builder().status(StatusCode::OK);
 
                 // for (key, value) in headers.iter().flat_map(|x| x.iter()) {
@@ -777,6 +778,7 @@ pub async fn handle(
                 }
 
                 response
+                    .status(status)
                     .body(Body::from(body))
                     .expect("Failed to construct buffered response")
             }
@@ -812,7 +814,7 @@ async fn handle_core(
         client,
         request_started,
     }: HandleCoreArgs,
-) -> (Option<HeaderMap>, Bytes) {
+) -> (StatusCode, Option<HeaderMap>, Bytes) {
     let fwd_headers: Vec<(String, String)> = request_headers
         .iter()
         .filter(|(n, _)| {
@@ -840,7 +842,10 @@ async fn handle_core(
         }) else {
             eprintln!("[{client}] Virtual model not found: {virtual_model}");
 
-            let headers = HeaderMap::new();
+            let headers = HeaderMap::from_iter([(
+                http::header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            )]);
 
             let body = serde_json::to_vec(&serde_json::json!({
                 "error": {
@@ -851,7 +856,7 @@ async fn handle_core(
             .unwrap_or_default()
             .into();
 
-            return (Some(headers), body);
+            return (StatusCode::NOT_FOUND, Some(headers), body);
         };
 
         // let mut excluded: HashSet<LaneSkeleton> = HashSet::default();
@@ -1242,7 +1247,7 @@ async fn handle_core(
                     }
                 }
 
-                break (headers, payload);
+                break (StatusCode::OK, headers, payload);
             }
 
             // Something went wrong, retry, but take action accordingly first
@@ -1283,9 +1288,9 @@ async fn handle_core(
                         .flat_map(|x| x.iter())
                         .find_map(|x| x.pointer("/retryDelay"))
                         .and_then(serde_json::Value::as_str)
-                        .inspect(|unparsed_retry_after_from_json| {
-                            eprintln!("[{client}] Unparsed retry-after from JSON: {unparsed_retry_after_from_json}");
-                        })
+                        // .inspect(|unparsed_retry_after_from_json| {
+                        //     eprintln!("[{client}] Unparsed retry-after from JSON: {unparsed_retry_after_from_json}");
+                        // })
                         .and_then(|x| x.strip_suffix("s"))
                         .map(str::parse)
                         .and_then(Result::ok)
