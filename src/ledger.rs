@@ -95,15 +95,18 @@ impl Ledger {
     /// what the metrics registry can report and it makes the operation
     /// idempotent — running it twice on the same tick cannot double-count.
     pub async fn absorb(&self, current: &[(String, Usage)]) {
-        let baseline = self.baseline.read().await;
-        let mut live = self.live.write().await;
-        for (model, now) in current {
-            let base = baseline.get(model).copied().unwrap_or_default();
-            live.insert(model.clone(), base.plus(*now));
-        }
-        if let Some(p) = &self.path
-            && let Ok(s) = serde_json::to_string(&*live)
-        {
+        let serialized = {
+            let baseline = self.baseline.read().await;
+            let mut live = self.live.write().await;
+            for (model, now) in current {
+                let base = baseline.get(model).copied().unwrap_or_default();
+                live.insert(model.clone(), base.plus(*now));
+            }
+            self.path
+                .as_ref()
+                .and_then(|_| serde_json::to_string(&*live).ok())
+        };
+        if let (Some(p), Some(s)) = (&self.path, serialized) {
             let _ = std::fs::write(p, s);
         }
     }

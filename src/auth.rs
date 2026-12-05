@@ -5,9 +5,8 @@
 use alloc::sync::Arc;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
-use hmac::KeyInit;
+use std::sync::Mutex;
 use std::time::Instant;
-use tokio::sync::Mutex;
 
 use axum::Form;
 use axum::extract::State;
@@ -16,6 +15,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use hmac::KeyInit;
 use hmac::{Hmac, Mac};
 use pbkdf2::pbkdf2_hmac;
 use serde::Deserialize;
@@ -197,13 +197,17 @@ impl Admin {
     }
 
     /// True while the failure window is saturated — reject new attempts.
-    pub async fn is_throttled(&self) -> bool {
-        let t = self.throttle.lock().await;
+    ///
+    /// # Panics
+    ///
+    /// Panics if the throttle mutex is poisoned.
+    pub fn is_throttled(&self) -> bool {
+        let t = self.throttle.lock().unwrap();
         t.fails >= MAX_LOGIN_FAILS && t.window_start.elapsed() < LOGIN_WINDOW
     }
 
-    async fn record_login_failure(&self) {
-        let mut t = self.throttle.lock().await;
+    fn record_login_failure(&self) {
+        let mut t = self.throttle.lock().unwrap();
         if t.window_start.elapsed() >= LOGIN_WINDOW {
             t.fails = 0;
             t.window_start = Instant::now();
@@ -211,8 +215,8 @@ impl Admin {
         t.fails += 1;
     }
 
-    async fn reset_login_failures(&self) {
-        self.throttle.lock().await.fails = 0;
+    fn reset_login_failures(&self) {
+        self.throttle.lock().unwrap().fails = 0;
     }
 }
 
@@ -248,7 +252,7 @@ fn session_from_cookies(header: Option<&str>) -> Option<String> {
 ///
 /// # Panics
 ///
-/// Panics if the shared config store mutex is poisoned or already locked synchronously.
+/// Panics if the shared config store mutex is poisoned.
 pub async fn require_session(
     State(state): State<Arc<AppState>>,
     req: axum::extract::Request,
@@ -261,22 +265,18 @@ pub async fn require_session(
         .headers()
         .get(header::COOKIE)
         .and_then(|v| v.to_str().ok());
-
-    let who = {
-        let store = state.store.lock().await;
-
-        session_from_cookies(cookie)
-            .and_then(|t| state.admin.verify(&t))
-            .filter(|(username, witness)| {
-                // The account must still exist and still have the password this
-                // session was issued against. A reset or a deletion ends it here.
-                store
-                    .users
-                    .iter()
-                    .find(|u| &u.username == username)
-                    .is_some_and(|u| Admin::pw_witness(&u.pw_hash) == *witness)
-            })
-    };
+    let who = session_from_cookies(cookie)
+        .and_then(|t| state.admin.verify(&t))
+        .filter(|(username, witness)| {
+            // The account must still exist and still have the password this
+            // session was issued against. A reset or a deletion ends it here.
+            let store = state.store.lock().unwrap();
+            store
+                .users
+                .iter()
+                .find(|u| &u.username == username)
+                .is_some_and(|u| Admin::pw_witness(&u.pw_hash) == *witness)
+        });
     match who {
         Some((username, _)) => {
             // Carry the identity forward. Discarding it here is what let every
@@ -311,7 +311,7 @@ impl SessionUser {
 ///
 /// # Panics
 ///
-/// Panics if the shared config store mutex is poisoned or already locked synchronously.
+/// Panics if the shared config store mutex is poisoned.
 pub async fn require_session_or_basic(
     State(state): State<Arc<AppState>>,
     req: axum::extract::Request,
@@ -325,7 +325,7 @@ pub async fn require_session_or_basic(
         session_from_cookies(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()))
             .and_then(|t| state.admin.verify(&t))
             .is_some_and(|(username, witness)| {
-                let store = state.store.try_lock().unwrap();
+                let store = state.store.lock().unwrap();
                 store
                     .users
                     .iter()
@@ -346,7 +346,7 @@ pub async fn require_session_or_basic(
         .and_then(|raw| String::from_utf8(raw).ok())
         .and_then(|pair| {
             let (user, pass) = pair.split_once(':')?;
-            let store = state.store.try_lock().unwrap();
+            let store = state.store.lock().unwrap();
             let ok = store
                 .users
                 .iter()
@@ -378,7 +378,7 @@ pub async fn require_session_or_basic(
 ///
 /// # Panics
 ///
-/// Panics if the shared config store mutex is poisoned or already locked synchronously.
+/// Panics if the shared config store mutex is poisoned.
 pub async fn require_admin(
     State(state): State<Arc<AppState>>,
     req: axum::extract::Request,
@@ -388,7 +388,7 @@ pub async fn require_admin(
         .extensions()
         .get::<SessionUser>()
         .and_then(|u| {
-            let store = state.store.try_lock().unwrap();
+            let store = state.store.lock().unwrap();
             store
                 .users
                 .iter()
@@ -433,11 +433,16 @@ pub struct LoginForm {
     password: String,
 }
 
+/// Submit a login form.
+///
+/// # Panics
+///
+/// Panics if the shared config store mutex is poisoned.
 pub async fn login_submit(
     State(state): State<Arc<AppState>>,
     Form(form): Form<LoginForm>,
 ) -> Response {
-    if state.admin.is_throttled().await {
+    if state.admin.is_throttled() {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             "too many attempts, try again shortly",
@@ -447,7 +452,7 @@ pub async fn login_submit(
     // Capture the witness of the hash we authenticated against, so the session
     // is tied to this exact password and not merely to the username.
     let (ok, witness) = {
-        let store = state.store.lock().await;
+        let store = state.store.lock().unwrap();
         match store.users.iter().find(|u| u.username == form.username) {
             Some(u) if verify_password(&form.password, &u.pw_hash) => {
                 (true, Admin::pw_witness(&u.pw_hash))
@@ -456,10 +461,10 @@ pub async fn login_submit(
         }
     };
     if !ok {
-        state.admin.record_login_failure().await;
+        state.admin.record_login_failure();
         return (StatusCode::UNAUTHORIZED, "invalid credentials").into_response();
     }
-    state.admin.reset_login_failures().await;
+    state.admin.reset_login_failures();
     let token = state.admin.mint(&form.username, &witness, SESSION_TTL);
     let cookie = session_cookie(&token, state.admin.secure_cookies());
     (
@@ -510,6 +515,7 @@ pub fn new_client_key(label: &str, owner: &str) -> (String, ClientKey) {
 }
 
 /// Return the matching key's label iff `secret` hashes to a stored digest.
+/// Verify a client API key against a list of known keys.
 #[must_use]
 pub fn verify_client_key(secret: &str, keys: &[ClientKey]) -> Option<String> {
     let digest = sha256_hex(secret.as_bytes());
@@ -665,16 +671,16 @@ mod tests {
         assert!(session_from_cookies(None).is_none());
     }
 
-    #[tokio::test]
-    async fn throttle_trips_after_max_fails() {
+    #[test]
+    fn throttle_trips_after_max_fails() {
         let a = Admin::new(false);
         for _ in 0..MAX_LOGIN_FAILS {
-            assert!(!a.is_throttled().await);
-            a.record_login_failure().await;
+            assert!(!a.is_throttled());
+            a.record_login_failure();
         }
-        assert!(a.is_throttled().await);
-        a.reset_login_failures().await;
-        assert!(!a.is_throttled().await);
+        assert!(a.is_throttled());
+        a.reset_login_failures();
+        assert!(!a.is_throttled());
     }
 
     #[test]

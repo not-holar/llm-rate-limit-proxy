@@ -467,7 +467,7 @@ async fn serve_catalog(
     deadline: Option<Instant>,
 ) -> Response {
     let providers: Vec<String> = {
-        let store = state.store.lock().await;
+        let store = state.store.lock().unwrap();
         store.providers.iter().map(|p| p.name.clone()).collect()
     };
 
@@ -558,7 +558,7 @@ pub async fn handle(
 
     // Keyed auth: a valid client key must be presented. Its label is the metrics
     // dimension for "who" — trusted (admin-set), never the secret.
-    let clients = { state.store.lock().await.clients.clone() };
+    let clients = { state.store.lock().unwrap().clients.clone() };
     // Anthropic-native clients send `x-api-key`; the OpenAI world sends
     // `Authorization: Bearer`. Accept either, so a client authenticates the way
     // its own protocol says to rather than the way this proxy would prefer.
@@ -588,7 +588,7 @@ pub async fn handle(
     // Shed before parsing: an agent transcript is a large body and the paths below
     // walk it more than once, so a flood must be turned away before that cost is
     // paid. The guard rides the whole request and frees its slot on drop.
-    let max_inflight = { state.store.lock().await.settings.max_inflight };
+    let max_inflight = { state.store.lock().unwrap().settings.max_inflight };
     let Some(inflight_guard) = try_admit(&state.inflight, max_inflight) else {
         let _ = state.metrics.record_event("shed");
         return overloaded();
@@ -600,7 +600,7 @@ pub async fn handle(
         uri.path_and_query()
             .map_or("/v1", axum::http::uri::PathAndQuery::as_str),
     );
-    let aliases = { state.store.lock().await.aliases.clone() };
+    let aliases = { state.store.lock().unwrap().aliases.clone() };
 
     // Catalog requests are answered locally rather than forwarded. Forwarding
     // would spend rate budget on a poll, return whichever provider won the lane,
@@ -835,7 +835,7 @@ async fn handle_core(
         tokio::task::yield_now().await;
 
         let Some(alias) = ({
-            let aliases = &state.store.lock().await.aliases;
+            let aliases = &state.store.lock().unwrap().aliases;
             aliases.iter().find(|a| a.name == virtual_model).cloned()
         }) else {
             eprintln!("[{client}] Virtual model not found: {virtual_model}");
@@ -1349,8 +1349,7 @@ async fn handle_core(
 
                 state
                     .governor
-                    .note_rebuff(&lane.model, permit.lane_idx, Instant::now())
-                    .await;
+                    .note_rebuff(&lane.model, permit.lane_idx, Instant::now());
             }
         }
 

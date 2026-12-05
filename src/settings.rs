@@ -26,8 +26,8 @@ fn forbidden(message: &str) -> Response {
         .into_response()
 }
 
-async fn is_admin(state: &AppState, username: &str) -> bool {
-    let store = state.store.lock().await;
+fn is_admin(state: &AppState, username: &str) -> bool {
+    let store = state.store.lock().unwrap();
     store
         .users
         .iter()
@@ -48,9 +48,9 @@ fn bad_request(message: &str) -> Response {
 /// The store lock is released before the pool swap so a save never holds two
 /// locks at once, and the rebuild carries rate state so this is safe to call
 /// while requests are in flight.
-async fn apply(state: &Arc<AppState>) -> Result<(), String> {
+fn apply(state: &Arc<AppState>) -> Result<(), String> {
     let (specs, snapshot) = {
-        let store = state.store.lock().await;
+        let store = state.store.lock().unwrap();
         (pool::lane_specs(&store), store.clone())
     };
     config::save(&state.data_dir, &snapshot)?;
@@ -68,13 +68,17 @@ async fn apply(state: &Arc<AppState>) -> Result<(), String> {
 /// they have to be sent upstream, but nothing needs to render them back, and a
 /// settings page that displays live credentials is a screenshot away from
 /// leaking them.
+///
+/// # Panics
+///
+/// Panics if the internal store mutex is poisoned.
 pub async fn view(
     State(state): State<Arc<AppState>>,
     Extension(who): Extension<auth::SessionUser>,
 ) -> Json<serde_json::Value> {
-    let admin = is_admin(&state, who.name()).await;
+    let admin = is_admin(&state, who.name());
     let me = who.name().to_string();
-    let store = state.store.lock().await;
+    let store = state.store.lock().unwrap();
     Json(json!({
         "providers": store.providers.iter().map(|p| json!({
             "name": p.name,
@@ -131,12 +135,16 @@ pub enum KeyAction {
 }
 
 /// Add, remove, enable/disable, or re-rate a provider key.
+///
+/// # Panics
+///
+/// Panics if the internal store mutex is poisoned.
 pub async fn provider_keys(
     State(state): State<Arc<AppState>>,
     Json(action): Json<KeyAction>,
 ) -> Response {
     {
-        let mut store = state.store.lock().await;
+        let mut store = state.store.lock().unwrap();
         let name = match &action {
             KeyAction::Add { provider, .. }
             | KeyAction::Remove { provider, .. }
@@ -201,7 +209,7 @@ pub async fn provider_keys(
         }
     }
 
-    finish(&state).await
+    finish(&state)
 }
 
 fn check_rpm(rpm: usize) -> Result<(), String> {
@@ -261,12 +269,16 @@ where
 /// Base URLs go through the same normalization the proxy relies on, so a URL
 /// pasted with a trailing `/v1` — which every OpenAI-compatible client teaches
 /// people to write — can't silently produce `/v1/v1/...` and a bare 404.
+///
+/// # Panics
+///
+/// Panics if the internal store mutex is poisoned.
 pub async fn providers(
     State(state): State<Arc<AppState>>,
     Json(action): Json<ProviderAction>,
 ) -> Response {
     {
-        let mut store = state.store.lock().await;
+        let mut store = state.store.lock().unwrap();
         match action {
             ProviderAction::Add {
                 name,
@@ -336,7 +348,7 @@ pub async fn providers(
             return bad_request("that would leave no enabled keys and stop the proxy serving");
         }
     }
-    finish(&state).await
+    finish(&state)
 }
 
 #[derive(Deserialize)]
@@ -354,12 +366,16 @@ pub enum AliasAction {
 /// Define or drop a virtual model — a name that resolves to an ordered list of
 /// concrete targets, tried in turn, so a request survives one provider being
 /// down or one model being unavailable.
+///
+/// # Panics
+///
+/// Panics if the internal store mutex is poisoned.
 pub async fn aliases(
     State(state): State<Arc<AppState>>,
     Json(action): Json<AliasAction>,
 ) -> Response {
     {
-        let mut store = state.store.lock().await;
+        let mut store = state.store.lock().unwrap();
         match action {
             AliasAction::Upsert { name, targets } => {
                 let name = name.trim().to_string();
@@ -390,7 +406,7 @@ pub async fn aliases(
             }
         }
     }
-    finish(&state).await
+    finish(&state)
 }
 
 /// Turn a persistence outcome into a response. A failed save is the one error
@@ -408,8 +424,8 @@ fn saved(result: Result<(), String>) -> Response {
 }
 
 /// Persist and rebuild the pool, mapping the outcome to a response.
-async fn finish(state: &Arc<AppState>) -> Response {
-    saved(apply(state).await)
+fn finish(state: &Arc<AppState>) -> Response {
+    saved(apply(state))
 }
 
 #[derive(Deserialize)]
@@ -424,13 +440,17 @@ pub enum ClientAction {
 /// A minted secret is returned exactly once and never stored — only its digest
 /// is kept — so there is no path, for an operator or an attacker with the config
 /// file, to read an existing key back out.
+///
+/// # Panics
+///
+/// Panics if the internal store mutex is poisoned.
 pub async fn clients(
     State(state): State<Arc<AppState>>,
     Extension(who): Extension<auth::SessionUser>,
     Json(action): Json<ClientAction>,
 ) -> Response {
-    let admin = is_admin(&state, who.name()).await;
-    let mut store = state.store.lock().await;
+    let admin = is_admin(&state, who.name());
+    let mut store = state.store.lock().unwrap();
     let minted = match action {
         ClientAction::Mint { label } => {
             let label = label.trim().to_string();
@@ -499,9 +519,13 @@ const MIN_PASSWORD: usize = 10;
 /// The superuser cannot be removed. It is the account that always exists, so
 /// deleting it is the one mistake that locks everybody out of a running proxy
 /// with no way back in short of editing the store on disk.
+///
+/// # Panics
+///
+/// Panics if the internal store mutex is poisoned.
 pub async fn users(State(state): State<Arc<AppState>>, Json(action): Json<UserAction>) -> Response {
     let snapshot = {
-        let mut store = state.store.lock().await;
+        let mut store = state.store.lock().unwrap();
         match action {
             UserAction::Add {
                 username,
@@ -572,9 +596,13 @@ pub struct LimitsReq {
 /// retention are pushed into the components that own them. The comment here
 /// used to claim the first mechanism covered all of them, which was wrong for
 /// two of the three.
+///
+/// # Panics
+///
+/// Panics if the internal store mutex is poisoned.
 pub async fn limits(State(state): State<Arc<AppState>>, Json(req): Json<LimitsReq>) -> Response {
     let snapshot = {
-        let mut store = state.store.lock().await;
+        let mut store = state.store.lock().unwrap();
         if let Some(v) = req.max_inflight {
             if v == 0 {
                 return bad_request("max_inflight must be at least 1");

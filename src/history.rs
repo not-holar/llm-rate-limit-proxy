@@ -2,8 +2,8 @@
 //! to a JSONL file so range views survive restarts. Snapshots older than the
 //! retention window are pruned on each append.
 
-use std::path::PathBuf;
 use core::sync::atomic::{AtomicU64, Ordering};
+use std::path::PathBuf;
 use tokio::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
@@ -70,18 +70,23 @@ impl History {
     /// Append a snapshot, prune expired ones, and persist. Retention keeps the file
     /// small (≈8.6k lines at 30 days × 5-min), so a full rewrite each tick is cheap.
     pub async fn append(&self, t: u64, total: u64) {
-        let mut snaps = self.snapshots.write().await;
-        snaps.push(Snapshot { t, total });
-        let cutoff = t.saturating_sub(self.retention_secs.load(Ordering::Relaxed));
-        snaps.retain(|s| s.t >= cutoff);
-        if let Some(p) = &self.path {
-            let mut out = String::new();
-            for s in snaps.iter() {
-                if let Ok(line) = serde_json::to_string(s) {
-                    out.push_str(&line);
-                    out.push('\n');
+        let serialized = {
+            let mut snaps = self.snapshots.write().await;
+            snaps.push(Snapshot { t, total });
+            let cutoff = t.saturating_sub(self.retention_secs.load(Ordering::Relaxed));
+            snaps.retain(|s| s.t >= cutoff);
+            self.path.as_ref().map(|_| {
+                let mut out = String::new();
+                for s in snaps.iter() {
+                    if let Ok(line) = serde_json::to_string(s) {
+                        out.push_str(&line);
+                        out.push('\n');
+                    }
                 }
-            }
+                out
+            })
+        };
+        if let (Some(p), Some(out)) = (&self.path, serialized) {
             let _ = std::fs::write(p, out);
         }
     }

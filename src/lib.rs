@@ -20,7 +20,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicUsize};
 use core::time::Duration;
 use std::collections::HashMap;
-use tokio::sync::Mutex;
+use std::sync::Mutex;
 
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
@@ -100,7 +100,7 @@ fn per_model_usage(state: &Arc<AppState>) -> Vec<(String, ledger::Usage)> {
 async fn api_savings(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     state.ledger.absorb(&per_model_usage(&state)).await;
     let rates = {
-        let store = state.store.lock().await;
+        let store = state.store.lock().unwrap();
         store.settings.model_rates.clone()
     };
     Json(serde_json::json!({
@@ -154,7 +154,7 @@ async fn api_stats(State(state): State<Arc<AppState>>) -> Response {
 /// a stalled agent needs this to be visible somewhere.
 async fn api_pressure(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     Json(serde_json::json!({
-        "pressured": state.governor.pressured(std::time::Instant::now()).await,
+        "pressured": state.governor.pressured(std::time::Instant::now()),
     }))
 }
 
@@ -202,7 +202,7 @@ async fn source_allowlist(
         return next.run(req).await;
     }
     let rules: Vec<net::Rule> = {
-        let store = state.store.lock().await;
+        let store = state.store.lock().unwrap();
         store
             .settings
             .allow_from

@@ -58,6 +58,11 @@ pub struct SetupForm {
     no_v1: bool,
 }
 
+/// Handle initial setup submission.
+///
+/// # Panics
+///
+/// Panics if the internal store mutex is poisoned.
 pub async fn setup_submit(
     State(state): State<Arc<AppState>>,
     Form(form): Form<SetupForm>,
@@ -78,7 +83,7 @@ pub async fn setup_submit(
     {
         // Hold the store mutex across the whole build → save so a second concurrent
         // claim can't interleave.
-        let mut store = state.store.lock().await;
+        let mut store = state.store.lock().unwrap();
         if store.superuser().is_some() {
             return (StatusCode::CONFLICT, "setup already complete").into_response();
         }
@@ -111,7 +116,7 @@ pub async fn setup_submit(
     state.setup_required.store(false, Ordering::Relaxed);
 
     // Rebuild the live pool so the just-added provider key is usable immediately.
-    let specs = crate::pool::lane_specs(&state.store.lock().await.clone());
+    let specs = crate::pool::lane_specs(&state.store.lock().unwrap().clone());
     state
         .pool
         .store(Arc::new(crate::pool::Pool::for_provider_window(
