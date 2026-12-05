@@ -836,10 +836,11 @@ async fn handle_core(
     'attempt: loop {
         tokio::task::yield_now().await;
 
-        let Some(alias) = ({
+        let alias_exists = {
             let aliases = &state.store.lock().unwrap().aliases;
-            aliases.iter().find(|a| a.name == virtual_model).cloned()
-        }) else {
+            aliases.iter().any(|a| a.name == virtual_model)
+        };
+        if !alias_exists {
             eprintln!("[{client}] Virtual model not found: {virtual_model}");
 
             let headers = HeaderMap::from_iter([(
@@ -857,28 +858,14 @@ async fn handle_core(
             .into();
 
             return (StatusCode::NOT_FOUND, Some(headers), body);
-        };
+        }
 
         // let mut excluded: HashSet<LaneSkeleton> = HashSet::default();
 
-        let eligible_lanes = {
-            state
-                .pool
-                .load()
-                .lanes()
-                .iter()
-                .filter(|lane| {
-                    alias
-                        .targets
-                        .iter()
-                        .any(|t| t.provider == lane.provider && t.model == lane.model)
-                })
-                .cloned()
-                // .filter(|&x| !excluded.contains(&x.into()))
-                .collect::<Vec<_>>()
-        };
+        let pool_guard = state.pool.load();
+        let eligible_lanes = pool_guard.lanes_for_alias(&virtual_model);
 
-        let best_lane = select_best_lane(eligible_lanes.as_slice(), Instant::now())
+        let best_lane = select_best_lane(eligible_lanes, Instant::now())
             .and_then(|(a, b)| eligible_lanes.get(a).map(|x| (x, b)));
 
         let Some((lane, cooldown_until)) = best_lane else {
@@ -954,7 +941,7 @@ async fn handle_core(
             for matching_lane in pool
                 .load()
                 .lanes()
-                .iter()
+                .values()
                 // no need to bench fully excluded lanes
                 // .filter(|&x| !excluded.contains(&x.into()))
                 .filter(|&x| x.model == lane.model && x.provider == lane.provider)
@@ -1126,7 +1113,7 @@ async fn handle_core(
                 for matching_lane in pool
                     .load()
                     .lanes()
-                    .iter()
+                    .values()
                     // no need to bench fully excluded lanes
                     // .filter(|&x| !excluded.contains(&x.into()))
                     .filter(|&x| x.model == lane.model && x.provider == lane.provider)
@@ -1322,7 +1309,7 @@ async fn handle_core(
                         for matching_lane in pool
                             .load()
                             .lanes()
-                            .iter()
+                            .values()
                             // do not bench the exact same lane we're on (and already benched a couple of lines above) again
                             .filter(|&x| !core::ptr::eq(Arc::as_ptr(x), Arc::as_ptr(lane)))
                             // no need to bench fully excluded lanes

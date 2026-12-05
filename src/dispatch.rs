@@ -7,7 +7,7 @@ use core::time::Duration;
 use std::time::Instant;
 
 use crate::config::Protocol;
-use crate::pool::PoolHandle;
+use crate::pool::{Pool, PoolHandle};
 
 /// A granted rate slot: which lane won, and where to send the request.
 pub struct Permit {
@@ -62,9 +62,10 @@ impl Dispatcher {
             let now = Instant::now();
             let mut soonest: Option<Instant> = None;
             let mut eligible = false;
+            let lanes: Vec<_> = pool.lanes().values().collect();
             // (spent budget, lane index) for every eligible lane with room left.
             let mut with_room: Vec<(usize, usize)> = Vec::new();
-            for (idx, lane) in pool.lanes().iter().enumerate() {
+            for (idx, &lane) in lanes.iter().enumerate() {
                 // Protocol is a hard filter, not a preference: this proxy forwards
                 // bodies unchanged, so an Anthropic-shaped request sent to an
                 // OpenAI upstream earns a 400 no matter which key serves it.
@@ -94,10 +95,12 @@ impl Dispatcher {
             // lane, spreading concurrent requests instead of stacking on lane 0.
             // Ties break to the lower index, keeping the choice deterministic.
             let choice = session
-                .and_then(|s| pool.affinity_among(s, with_room.iter().map(|&(_, i)| i)))
+                .and_then(|s| {
+                    Pool::affinity_among(s, with_room.iter().map(|&(_, i)| (i, lanes[i])))
+                })
                 .or_else(|| with_room.iter().min().map(|&(_, i)| i));
             if let Some(idx) = choice {
-                let lane = &pool.lanes()[idx];
+                let lane = lanes[idx];
                 if lane.try_acquire(now).is_ok() {
                     return Some(Permit {
                         lane_idx: idx,
@@ -140,13 +143,20 @@ mod tests {
         }
     }
 
+    fn specs_map(specs: Vec<LaneSpec>) -> std::collections::HashMap<String, Vec<LaneSpec>> {
+        std::collections::HashMap::from([("default".into(), specs)])
+    }
+
     fn handle(pool: Pool) -> PoolHandle {
         Arc::new(arc_swap::ArcSwap::from_pointee(pool))
     }
 
     #[tokio::test]
     async fn grants_immediately_and_spreads_across_lanes() {
-        let pool = Pool::with_window(vec![spec("a", 1), spec("b", 1)], Duration::from_millis(300));
+        let pool = Pool::with_window(
+            specs_map(vec![spec("a", 1), spec("b", 1)]),
+            Duration::from_millis(300),
+        );
         let d = Dispatcher::new(handle(pool));
         let t0 = Instant::now();
         let p1 = d.acquire().await;
@@ -163,7 +173,10 @@ mod tests {
 
     #[tokio::test]
     async fn affinity_pins_a_session_to_one_lane_then_spills_when_full() {
-        let pool = Pool::with_window(vec![spec("a", 2), spec("b", 2)], Duration::from_secs(60));
+        let pool = Pool::with_window(
+            specs_map(vec![spec("a", 2), spec("b", 2)]),
+            Duration::from_secs(60),
+        );
         let d = Dispatcher::new(handle(pool));
         let s = Some(0xBEEFu64);
         let first = d.acquire_for(None, s, None).await.unwrap().lane_idx;
@@ -178,7 +191,10 @@ mod tests {
     async fn spillover_spreads_across_lanes_instead_of_filling_the_first() {
         // Both lanes have room throughout, so a first-fit scan would put every
         // request on lane 0 and leave key 1 idle. Least-loaded alternates.
-        let pool = Pool::with_window(vec![spec("a", 3), spec("b", 3)], Duration::from_secs(60));
+        let pool = Pool::with_window(
+            specs_map(vec![spec("a", 3), spec("b", 3)]),
+            Duration::from_secs(60),
+        );
         let d = Dispatcher::new(handle(pool));
         let mut on_lane = [0usize; 2];
         for _ in 0..4 {
@@ -189,8 +205,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_benched_lane_is_skipped_for_a_healthy_one() {
-        let pool = Pool::with_window(vec![spec("a", 40), spec("b", 40)], Duration::from_secs(60));
-        pool.lanes()[0].bench(Instant::now() + Duration::from_secs(30));
+        let pool = Pool::with_window(
+            specs_map(vec![spec("a", 40), spec("b", 40)]),
+            Duration::from_secs(60),
+        );
+        pool.lanes()
+            .values()
+            .next()
+            .unwrap()
+            .bench(Instant::now() + Duration::from_secs(30));
         let d = Dispatcher::new(handle(pool));
         for _ in 0..3 {
             assert_eq!(
@@ -203,8 +226,12 @@ mod tests {
 
     #[tokio::test]
     async fn every_lane_benched_waits_out_the_cooldown_rather_than_failing() {
-        let pool = Pool::with_window(vec![spec("a", 40)], Duration::from_secs(60));
-        pool.lanes()[0].bench(Instant::now() + Duration::from_millis(200));
+        let pool = Pool::with_window(specs_map(vec![spec("a", 40)]), Duration::from_secs(60));
+        pool.lanes()
+            .values()
+            .next()
+            .unwrap()
+            .bench(Instant::now() + Duration::from_millis(200));
         let d = Dispatcher::new(handle(pool));
         let t0 = Instant::now();
         assert_eq!(d.acquire().await.lane_idx, 0);
@@ -216,7 +243,7 @@ mod tests {
 
     #[tokio::test]
     async fn paces_when_saturated() {
-        let pool = Pool::with_window(vec![spec("a", 1)], Duration::from_millis(300));
+        let pool = Pool::with_window(specs_map(vec![spec("a", 1)]), Duration::from_millis(300));
         let d = Dispatcher::new(handle(pool));
         let t0 = Instant::now();
         let _p1 = d.acquire().await; // immediate

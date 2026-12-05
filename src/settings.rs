@@ -204,7 +204,7 @@ pub async fn provider_keys(
         // Refuse to leave the proxy with nothing to serve on. Losing the last key
         // takes the data plane down, and doing it by accident from a settings page
         // — one stray disable — is far too easy.
-        if pool::lane_specs(&store).is_empty() {
+        if pool::lane_specs(&store).values().all(Vec::is_empty) {
             return bad_request("that would leave no enabled keys and stop the proxy serving");
         }
     }
@@ -344,7 +344,7 @@ pub async fn providers(
                 p.base_url = base_url;
             }
         }
-        if pool::lane_specs(&store).is_empty() {
+        if pool::lane_specs(&store).values().all(Vec::is_empty) {
             return bad_request("that would leave no enabled keys and stop the proxy serving");
         }
     }

@@ -9,6 +9,7 @@ use arc_swap::ArcSwap;
 use core::fmt::Display;
 use core::hash::{Hash, Hasher};
 use core::time::Duration;
+use std::collections::HashMap;
 use std::hash::DefaultHasher;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -261,63 +262,107 @@ pub struct LaneSpec {
     pub no_v1: bool,
 }
 
-/// Flatten every enabled, non-zero-rpm alias target model across all matching provider-key combinations into lane specs.
+/// Group every enabled, non-zero-rpm alias target model across all matching provider-key combinations into lane specs, keyed by alias name.
 #[must_use]
-pub fn lane_specs(sc: &StoredConfig) -> Vec<LaneSpec> {
-    let mut specs = Vec::new();
-    for target in sc.aliases.iter().flat_map(|alias| alias.targets.clone()) {
-        for provider in sc
-            .providers
-            .iter()
-            .filter(|provider| provider.name == target.provider)
-        {
-            for key in &provider.keys {
-                if key.enabled && key.rpm > 0 {
-                    specs.push(LaneSpec {
-                        provider: provider.name.clone(),
-                        base_url: provider.base_url.clone(),
-                        key: key.key.clone(),
-                        model: target.model.clone(),
-                        rpm: key.rpm,
-                        protocol: provider.protocol,
-                        no_v1: provider.no_v1,
-                    });
+pub fn lane_specs(sc: &StoredConfig) -> HashMap<String, Vec<LaneSpec>> {
+    let mut alias_specs = HashMap::new();
+    for alias in &sc.aliases {
+        let mut specs = Vec::new();
+        for target in &alias.targets {
+            if let Some(provider) = sc.providers.iter().find(|p| p.name == target.provider) {
+                for key in &provider.keys {
+                    if key.enabled && key.rpm > 0 {
+                        specs.push(LaneSpec {
+                            provider: provider.name.clone(),
+                            base_url: provider.base_url.clone(),
+                            key: key.key.clone(),
+                            model: target.model.clone(),
+                            rpm: key.rpm,
+                            protocol: provider.protocol,
+                            no_v1: provider.no_v1,
+                        });
+                    }
                 }
             }
         }
+        alias_specs.insert(alias.name.clone(), specs);
     }
+    alias_specs
+}
 
-    specs
+#[derive(Debug, PartialEq, Eq, Hash, Clone)]
+pub struct ModelKeyProvider {
+    pub model: String,
+    pub key: String,
+    pub provider: String,
+}
+
+impl From<&LaneSpec> for ModelKeyProvider {
+    fn from(spec: &LaneSpec) -> Self {
+        Self {
+            model: spec.model.clone(),
+            key: spec.key.clone(),
+            provider: spec.provider.clone(),
+        }
+    }
+}
+
+impl From<&Lane> for ModelKeyProvider {
+    fn from(lane: &Lane) -> Self {
+        Self {
+            model: lane.model.clone(),
+            key: lane.key.clone(),
+            provider: lane.provider.clone(),
+        }
+    }
 }
 
 #[derive(Debug)]
 pub struct Pool {
-    lanes: Vec<Arc<Lane>>,
+    lanes_by_alias: HashMap<String, Vec<Arc<Lane>>>,
+    all_lanes: HashMap<ModelKeyProvider, Arc<Lane>>,
     window: Duration,
 }
 
 impl Pool {
     #[must_use]
-    pub fn new(specs: Vec<LaneSpec>) -> Self {
+    pub fn new(specs: HashMap<String, Vec<LaneSpec>>) -> Self {
         Self::for_provider_window(specs, PROVIDER_WINDOW)
     }
 
     /// Build lanes that enforce over the provider window *plus* the jitter margin,
     /// keeping the proxy strictly under the provider's real per-key limit.
     #[must_use]
-    pub fn for_provider_window(specs: Vec<LaneSpec>, provider_window: Duration) -> Self {
+    pub fn for_provider_window(
+        specs: HashMap<String, Vec<LaneSpec>>,
+        provider_window: Duration,
+    ) -> Self {
         Self::with_window(specs, provider_window + JITTER_MARGIN)
     }
 
     /// Build with an exact enforcement window (no margin) — tests use this to
     /// exercise pacing without waiting a real minute.
     #[must_use]
-    pub fn with_window(specs: Vec<LaneSpec>, window: Duration) -> Self {
+    pub fn with_window(specs: HashMap<String, Vec<LaneSpec>>, window: Duration) -> Self {
+        let mut all_lanes: HashMap<ModelKeyProvider, Arc<Lane>> = HashMap::new();
+        let mut lanes_by_alias = HashMap::with_capacity(specs.len());
+
+        for (alias_name, alias_specs) in specs {
+            let mut lanes = Vec::with_capacity(alias_specs.len());
+            for spec in alias_specs {
+                let key = ModelKeyProvider::from(&spec);
+                let lane = all_lanes
+                    .entry(key)
+                    .or_insert_with(|| Arc::new(Lane::new(spec, window)))
+                    .clone();
+                lanes.push(lane);
+            }
+            lanes_by_alias.insert(alias_name, lanes);
+        }
+
         Self {
-            lanes: specs
-                .into_iter()
-                .map(|s| Arc::new(Lane::new(s, window)))
-                .collect(),
+            lanes_by_alias,
+            all_lanes,
             window,
         }
     }
@@ -331,52 +376,69 @@ impl Pool {
     /// and adding keys. A key is matched by provider and secret, so renaming or
     /// reordering keeps its state and a genuinely new key starts clean.
     #[must_use]
-    pub fn rebuild(&self, specs: Vec<LaneSpec>) -> Self {
-        let lanes = specs
-            .into_iter()
-            .map(|spec| {
-                let lane = Lane::new(spec, self.window);
-                if let Some(old) = self
-                    .lanes
-                    .iter()
-                    .find(|l| l.provider == lane.provider && l.key == lane.key)
-                {
-                    lane.carry_from(old);
-                }
-                Arc::new(lane)
-            })
-            .collect();
+    pub fn rebuild(&self, specs: HashMap<String, Vec<LaneSpec>>) -> Self {
+        let mut all_lanes: HashMap<ModelKeyProvider, Arc<Lane>> = HashMap::new();
+        let mut lanes_by_alias = HashMap::with_capacity(specs.len());
+
+        for (alias_name, alias_specs) in specs {
+            let mut lanes = Vec::with_capacity(alias_specs.len());
+            for spec in alias_specs {
+                let key = ModelKeyProvider::from(&spec);
+                let lane = all_lanes
+                    .entry(key.clone())
+                    .or_insert_with(|| {
+                        let new_lane = Lane::new(spec, self.window);
+                        if let Some(old) = self.all_lanes.get(&key).or_else(|| {
+                            self.all_lanes
+                                .values()
+                                .find(|l| l.provider == new_lane.provider && l.key == new_lane.key)
+                        }) {
+                            new_lane.carry_from(old);
+                        }
+                        Arc::new(new_lane)
+                    })
+                    .clone();
+                lanes.push(lane);
+            }
+            lanes_by_alias.insert(alias_name, lanes);
+        }
 
         Self {
-            lanes,
+            lanes_by_alias,
+            all_lanes,
             window: self.window,
         }
     }
 
     #[must_use]
     pub fn len(&self) -> usize {
-        self.lanes.len()
+        self.all_lanes.len()
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.lanes.is_empty()
+        self.all_lanes.is_empty()
     }
 
     /// Aggregate requests-per-minute the whole pool can sustain.
     #[must_use]
     pub fn capacity_rpm(&self) -> usize {
-        self.lanes.iter().map(|l| l.rpm).sum()
+        self.all_lanes.values().map(|l| l.rpm).sum()
     }
 
     #[must_use]
     pub fn rpms(&self) -> Vec<usize> {
-        self.lanes.iter().map(|l| l.rpm).collect()
+        self.all_lanes.values().map(|l| l.rpm).collect()
     }
 
     #[must_use]
-    pub fn lanes(&self) -> &[Arc<Lane>] {
-        &self.lanes
+    pub fn lanes(&self) -> &HashMap<ModelKeyProvider, Arc<Lane>> {
+        &self.all_lanes
+    }
+
+    #[must_use]
+    pub fn lanes_for_alias(&self, alias: &str) -> &[Arc<Lane>] {
+        self.lanes_by_alias.get(alias).map_or(&[], Vec::as_slice)
     }
 
     /// Sticky-lane hint: rendezvous (highest-random-weight) hash, so the lane
@@ -392,25 +454,40 @@ impl Pool {
     /// Purely an optimization — correctness never depends on which key serves a
     /// request, so callers are free to spill elsewhere when this lane is full.
     #[must_use]
-    pub fn affinity_lane(&self, session: u64) -> Option<usize> {
-        self.affinity_among(session, 0..self.lanes.len())
+    pub fn affinity_lane(&self, session: u64) -> Option<&Arc<Lane>> {
+        Self::affinity_among_lanes(session, self.all_lanes.values())
     }
 
     /// Affinity restricted to `candidates`. Routing may narrow the eligible set
     /// to one provider or exclude lanes that already failed this request, and a
     /// conversation should stick within whatever set actually remains rather
     /// than losing its lane entirely.
-    pub fn affinity_among(
-        &self,
+    pub fn affinity_among<'a>(
         session: u64,
-        candidates: impl Iterator<Item = usize>,
+        candidates: impl Iterator<Item = (usize, &'a Arc<Lane>)>,
     ) -> Option<usize> {
-        candidates.max_by_key(|&i| {
-            let lane = &self.lanes[i];
+        candidates
+            .max_by_key(|&(_, lane)| {
+                let mut h = DefaultHasher::new();
+                session.hash(&mut h);
+                lane.provider.hash(&mut h);
+                lane.key.hash(&mut h);
+                lane.model.hash(&mut h);
+                h.finish()
+            })
+            .map(|(i, _)| i)
+    }
+
+    fn affinity_among_lanes<'a>(
+        session: u64,
+        candidates: impl Iterator<Item = &'a Arc<Lane>>,
+    ) -> Option<&'a Arc<Lane>> {
+        candidates.max_by_key(|lane| {
             let mut h = DefaultHasher::new();
             session.hash(&mut h);
             lane.provider.hash(&mut h);
             lane.key.hash(&mut h);
+            lane.model.hash(&mut h);
             h.finish()
         })
     }
@@ -486,8 +563,9 @@ mod tests {
     }
     */
 
-    fn specs(n: usize) -> Vec<LaneSpec> {
-        (0..n)
+    fn specs(n: usize) -> HashMap<String, Vec<LaneSpec>> {
+        let mut map = HashMap::new();
+        let specs = (0..n)
             .map(|i| LaneSpec {
                 provider: "nim".into(),
                 base_url: "http://nim.test".into(),
@@ -497,21 +575,21 @@ mod tests {
                 protocol: Protocol::default(),
                 no_v1: false,
             })
-            .collect()
+            .collect();
+        map.insert("default".into(), specs);
+        map
     }
 
     fn key_for(pool: &Pool, session: u64) -> String {
-        pool.lanes()[pool.affinity_lane(session).unwrap()]
-            .key
-            .clone()
+        pool.affinity_lane(session).unwrap().key.clone()
     }
 
     #[test]
     fn affinity_is_stable_for_the_same_session() {
         let pool = Pool::new(specs(5));
-        let first = pool.affinity_lane(0x00C0_FFEE).unwrap();
+        let first = pool.affinity_lane(0x00C0_FFEE).unwrap().key.clone();
         for _ in 0..10 {
-            assert_eq!(pool.affinity_lane(0x00C0_FFEE), Some(first));
+            assert_eq!(pool.affinity_lane(0x00C0_FFEE).unwrap().key, first);
         }
     }
 
@@ -520,14 +598,14 @@ mod tests {
         let pool = Pool::new(specs(4));
         let mut hit = std::collections::HashSet::new();
         for s in 0..500u64 {
-            hit.insert(pool.affinity_lane(s).unwrap());
+            hit.insert(pool.affinity_lane(s).unwrap().key.clone());
         }
         assert_eq!(hit.len(), 4, "every lane should attract some sessions");
     }
 
     #[test]
     fn affinity_on_an_empty_pool_is_none() {
-        assert_eq!(Pool::new(vec![]).affinity_lane(1), None);
+        assert!(Pool::new(HashMap::new()).affinity_lane(1).is_none());
     }
 
     /// The reason for rendezvous hashing over `hash % lanes`: adding a key must
@@ -549,7 +627,7 @@ mod tests {
     #[test]
     fn a_benched_lane_is_out_of_rotation_until_its_cooldown_expires() {
         let pool = Pool::new(specs(1));
-        let lane = &pool.lanes()[0];
+        let lane = &pool.lanes_for_alias("default")[0];
         let now = Instant::now();
         lane.bench(now + Duration::from_secs(5));
         assert!(lane.is_benched(now));
@@ -561,7 +639,7 @@ mod tests {
     #[test]
     fn benching_a_lane_again_never_shortens_its_cooldown() {
         let pool = Pool::new(specs(1));
-        let lane = &pool.lanes()[0];
+        let lane = &pool.lanes_for_alias("default")[0];
         let now = Instant::now();
         lane.bench(now + Duration::from_secs(30));
         lane.bench(now + Duration::from_secs(2));
@@ -577,18 +655,18 @@ mod tests {
         let pool = Pool::with_window(specs(2), Duration::from_secs(60));
         let now = Instant::now();
         for _ in 0..3 {
-            assert!(pool.lanes()[0].try_acquire(now).is_ok());
+            assert!(pool.lanes_for_alias("default")[0].try_acquire(now).is_ok());
         }
-        assert_eq!(pool.lanes()[0].load(now), 3);
+        assert_eq!(pool.lanes_for_alias("default")[0].load(now), 3);
 
         let rebuilt = pool.rebuild(specs(2));
         assert_eq!(
-            rebuilt.lanes()[0].load(now),
+            rebuilt.lanes_for_alias("default")[0].load(now),
             3,
             "the spent budget must survive the swap"
         );
         assert_eq!(
-            rebuilt.lanes()[1].load(now),
+            rebuilt.lanes_for_alias("default")[1].load(now),
             0,
             "an untouched key is unaffected"
         );
@@ -598,22 +676,26 @@ mod tests {
     fn a_rebuilt_pool_keeps_a_benched_lane_benched() {
         let pool = Pool::with_window(specs(1), Duration::from_secs(60));
         let now = Instant::now();
-        pool.lanes()[0].bench(now + Duration::from_secs(30));
-        assert!(pool.rebuild(specs(1)).lanes()[0].is_benched(now));
+        pool.lanes_for_alias("default")[0].bench(now + Duration::from_secs(30));
+        assert!(pool.rebuild(specs(1)).lanes_for_alias("default")[0].is_benched(now));
     }
 
     #[test]
     fn a_newly_added_key_starts_with_a_clean_window() {
         let pool = Pool::with_window(specs(1), Duration::from_secs(60));
         let now = Instant::now();
-        assert!(pool.lanes()[0].try_acquire(now).is_ok());
+        assert!(pool.lanes_for_alias("default")[0].try_acquire(now).is_ok());
         let grown = pool.rebuild(specs(2));
         assert_eq!(
-            grown.lanes()[0].load(now),
+            grown.lanes_for_alias("default")[0].load(now),
             1,
             "the existing key carries over"
         );
-        assert_eq!(grown.lanes()[1].load(now), 0, "the new key is fresh");
+        assert_eq!(
+            grown.lanes_for_alias("default")[1].load(now),
+            0,
+            "the new key is fresh"
+        );
     }
 
     /// Affinity is keyed on lane identity, not lane index, so a pool rebuild that
@@ -622,9 +704,11 @@ mod tests {
     #[test]
     fn reordering_lanes_relocates_nothing() {
         let pool = Pool::new(specs(4));
-        let mut reordered = specs(4);
-        reordered.reverse();
-        let shuffled = Pool::new(reordered);
+        let mut reordered_specs = specs(4);
+        if let Some(v) = reordered_specs.get_mut("default") {
+            v.reverse();
+        }
+        let shuffled = Pool::new(reordered_specs);
         for s in 0..300u64 {
             assert_eq!(
                 key_for(&pool, s),
@@ -632,5 +716,84 @@ mod tests {
                 "session {s} moved when only lane order changed"
             );
         }
+    }
+
+    #[test]
+    fn lanes_for_alias_preserves_config_priority_and_shares_identical_lanes() {
+        use crate::config::{Alias, AliasTarget, Provider, ProviderKey};
+
+        let sc = StoredConfig {
+            providers: vec![
+                Provider {
+                    name: "p1".into(),
+                    base_url: "http://p1.test".into(),
+                    protocol: Protocol::default(),
+                    keys: vec![
+                        ProviderKey {
+                            key: "p1-k1".into(),
+                            enabled: true,
+                            rpm: 10,
+                            owner: "admin".into(),
+                        },
+                        ProviderKey {
+                            key: "p1-k2".into(),
+                            enabled: true,
+                            rpm: 20,
+                            owner: "admin".into(),
+                        },
+                    ],
+                    no_v1: false,
+                },
+                Provider {
+                    name: "p2".into(),
+                    base_url: "http://p2.test".into(),
+                    protocol: Protocol::default(),
+                    keys: vec![ProviderKey {
+                        key: "p2-k1".into(),
+                        enabled: true,
+                        rpm: 30,
+                        owner: "admin".into(),
+                    }],
+                    no_v1: false,
+                },
+            ],
+            aliases: vec![
+                Alias {
+                    name: "primary".into(),
+                    targets: vec![
+                        AliasTarget {
+                            provider: "p2".into(),
+                            model: "m2".into(),
+                        },
+                        AliasTarget {
+                            provider: "p1".into(),
+                            model: "m1".into(),
+                        },
+                    ],
+                },
+                Alias {
+                    name: "secondary".into(),
+                    targets: vec![AliasTarget {
+                        provider: "p1".into(),
+                        model: "m1".into(),
+                    }],
+                },
+            ],
+            ..Default::default()
+        };
+
+        let pool = Pool::new(lane_specs(&sc));
+        assert_eq!(pool.len(), 3);
+
+        let primary = pool.lanes_for_alias("primary");
+        assert_eq!(primary.len(), 3);
+        assert_eq!(primary[0].key, "p2-k1");
+        assert_eq!(primary[1].key, "p1-k1");
+        assert_eq!(primary[2].key, "p1-k2");
+
+        let secondary = pool.lanes_for_alias("secondary");
+        assert_eq!(secondary.len(), 2);
+        assert!(Arc::ptr_eq(&primary[1], &secondary[0]));
+        assert!(Arc::ptr_eq(&primary[2], &secondary[1]));
     }
 }
