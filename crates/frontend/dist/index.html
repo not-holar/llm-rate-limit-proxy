@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LLM Rate Limit Proxy · console</title>
+  <link rel="stylesheet" href="/dash/style.css" integrity="sha384-A0zc2xGduhKOQyg/CU1sqcRFDJmm/Q0WlrTfdXE9uQGzY63rugJnin97tuUJhNJE"/>
+  
+<script type="module">
+import init, * as bindings from '/dash/frontend.js';
+
+const wasm = await init({ module_or_path: '/dash/frontend_bg.wasm' });
+
+
+window.wasmBindings = bindings;
+
+
+dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
+
+</script>
+<link rel="modulepreload" href="/dash/frontend.js" crossorigin="anonymous" integrity="sha384-D44vO6pP1881q2AeHSohAj4DCLxeCqnq1OnlW58+b5Thp3E8nenqB36P43Da2S9i"><link rel="preload" href="/dash/frontend_bg.wasm" crossorigin="anonymous" integrity="sha384-91WMrJzoCnOEaXm7pqFvfuaXYbuvWZ77ABxk1AdZ6v6Q87XyZoxlYEp3LnfInb3+" as="fetch" type="application/wasm"></head>
+<body></body>
+</html>

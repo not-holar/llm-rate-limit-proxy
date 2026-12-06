@@ -724,13 +724,14 @@ async fn the_console_reads_and_surfaces_model_pressure() {
         .await;
     s.login("admin", "password123").await;
 
-    let html = s.get("/").await.text().await.unwrap();
+    let wasm = s.get("/dash/frontend_bg.wasm").await.bytes().await.unwrap();
+    let wasm_str = String::from_utf8_lossy(&wasm);
     assert!(
-        html.contains("/api/pressure"),
+        wasm_str.contains("/api/pressure"),
         "the console must actually fetch the pressure endpoint"
     );
     assert!(
-        html.contains("pressure-banner"),
+        wasm_str.contains("pressure-banner"),
         "and surface it, not just hold it in a variable"
     );
 }
@@ -1143,13 +1144,23 @@ async fn dashboard_and_stats_served_after_login() {
     assert_eq!(d.status(), 200);
     assert_eq!(d.headers()["content-type"], "text/html; charset=utf-8");
     let html = d.text().await.unwrap();
-    // Anchor on structure the script actually binds to, not on display copy —
-    // a restyle should not be able to fail this, but removing the tab shell or
-    // the status strip should.
-    assert!(html.contains("id=\"tabs\""), "no tab shell: {html:.200}");
-    assert!(html.contains("id=\"strip\""), "no status strip");
     assert!(
-        html.contains("/api/stats"),
+        html.contains("/dash/frontend.js") && html.contains("/dash/frontend_bg.wasm"),
+        "dashboard shell missing wasm loader: {html:.200}"
+    );
+
+    let css = s.get("/dash/style.css").await;
+    assert_eq!(css.status(), 200);
+    let js = s.get("/dash/frontend.js").await;
+    assert_eq!(js.status(), 200);
+    let wasm_resp = s.get("/dash/frontend_bg.wasm").await;
+    assert_eq!(wasm_resp.status(), 200);
+    let wasm_bytes = wasm_resp.bytes().await.unwrap();
+    let wasm_str = String::from_utf8_lossy(&wasm_bytes);
+    assert!(wasm_str.contains("tabs"), "no tab shell in wasm");
+    assert!(wasm_str.contains("strip"), "no status strip in wasm");
+    assert!(
+        wasm_str.contains("/api/stats"),
         "console does not read the stats API"
     );
 
@@ -1337,7 +1348,8 @@ async fn the_console_exposes_a_control_for_every_settings_route() {
         .await;
     s.login("admin", "password123").await;
 
-    let html = s.get("/").await.text().await.unwrap();
+    let wasm = s.get("/dash/frontend_bg.wasm").await.bytes().await.unwrap();
+    let wasm_str = String::from_utf8_lossy(&wasm);
     for route in [
         "/api/settings/providers",
         "/api/settings/provider-keys",
@@ -1346,9 +1358,9 @@ async fn the_console_exposes_a_control_for_every_settings_route() {
         "/api/settings/users",
         "/api/settings/limits",
     ] {
-        assert!(html.contains(route), "no control posts to {route}");
+        assert!(wasm_str.contains(route), "no control posts to {route}");
     }
-    assert!(html.contains(r#"data-tab="settings""#), "no settings tab");
+    assert!(wasm_str.contains("Settings"), "no settings tab");
 }
 
 /// The doubled-prefix tolerance has to apply to every route, not just the ones

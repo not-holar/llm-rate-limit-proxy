@@ -270,7 +270,7 @@ async fn security_headers(req: axum::extract::Request, next: axum::middleware::N
         "content-security-policy",
         HeaderValue::from_static(
             "default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; \
-             script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; \
+             script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; connect-src 'self'; frame-ancestors 'none'; \
              base-uri 'none'; form-action 'self'",
         ),
     );
@@ -286,7 +286,31 @@ async fn security_headers(req: axum::extract::Request, next: axum::middleware::N
 async fn root() -> impl IntoResponse {
     (
         [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        include_str!("dashboard.html"),
+        include_str!("../crates/frontend/dist/index.html"),
+    )
+}
+
+async fn dash_style() -> impl IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        include_str!("../crates/frontend/dist/style.css"),
+    )
+}
+
+async fn dash_js() -> impl IntoResponse {
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        include_str!("../crates/frontend/dist/frontend.js"),
+    )
+}
+
+async fn dash_wasm() -> impl IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "application/wasm")],
+        include_bytes!("../crates/frontend/dist/frontend_bg.wasm").as_slice(),
     )
 }
 
@@ -459,6 +483,9 @@ pub async fn run() {
         .route("/api/settings/clients", post(settings::clients))
         .merge(admin_only)
         .route("/dash/config.json", get(dash_config))
+        .route("/dash/style.css", get(dash_style))
+        .route("/dash/frontend.js", get(dash_js))
+        .route("/dash/frontend_bg.wasm", get(dash_wasm))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             auth::require_session,

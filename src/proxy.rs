@@ -266,7 +266,9 @@ fn record(
             status: status.into(),
             model: virtual_model,
             target_model: lane.as_ref().map(|x| x.model.clone()),
-            key: lane.as_ref().map(|x| key_to_string_censored(&x.key).to_owned()),
+            key: lane
+                .as_ref()
+                .map(|x| key_to_string_censored(&x.key).to_owned()),
             path,
             duration,
         },
@@ -1595,12 +1597,7 @@ fn is_empty_completion(v: &serde_json::Value) -> bool {
     let msg_type = obj.get("type").and_then(|t| t.as_str());
     if matches!(
         msg_type,
-        Some(
-            "message_delta"
-                | "content_block_delta"
-                | "message_start"
-                | "content_block_start"
-        )
+        Some("message_delta" | "content_block_delta" | "message_start" | "content_block_start")
     ) {
         return false;
     }
