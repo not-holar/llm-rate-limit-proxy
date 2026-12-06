@@ -65,8 +65,8 @@ struct ModelState {
     limit: usize,
     /// Permits currently held — requests in flight upstream on this model.
     inflight: usize,
-    /// Recent rebuffs as (when, which lane), pruned to `EVIDENCE_WINDOW`.
-    rebuffs: Vec<(Instant, usize)>,
+    /// Recent rebuffs as (when, which key), pruned to `EVIDENCE_WINDOW`.
+    rebuffs: Vec<(Instant, String)>,
     last_rebuff: Option<Instant>,
     /// When the cap last moved, in either direction. Paces both cuts and growth.
     last_adjusted: Option<Instant>,
@@ -80,10 +80,10 @@ impl ModelState {
 
     /// How many distinct keys have been rebuffed inside the evidence window.
     fn implicated_keys(&self) -> usize {
-        let mut lanes: Vec<usize> = self.rebuffs.iter().map(|(_, lane)| *lane).collect();
-        lanes.sort_unstable();
-        lanes.dedup();
-        lanes.len()
+        let mut keys: Vec<&str> = self.rebuffs.iter().map(|(_, key)| key.as_str()).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        keys.len()
     }
 }
 
@@ -111,11 +111,11 @@ impl Governor {
     /// # Panics
     ///
     /// Panics if the models mutex is poisoned.
-    pub fn note_rebuff(&self, model: &str, lane: usize, now: Instant) {
+    pub fn note_rebuff(&self, model: &str, key: &str, now: Instant) {
         let mut models = self.models.lock().unwrap();
         let state = models.entry(model.to_string()).or_default();
         state.prune(now);
-        state.rebuffs.push((now, lane));
+        state.rebuffs.push((now, key.to_string()));
         state.last_rebuff = Some(now);
 
         // One episode of pressure fails every in-flight request at once. Cutting
@@ -301,7 +301,7 @@ mod tests {
         let g = governor();
         let now = Instant::now();
         for _ in 0..10 {
-            g.note_rebuff("m", 0, now);
+            g.note_rebuff("m", "key-0", now);
         }
         assert_eq!(g.limit("m", now), 0);
     }
@@ -313,9 +313,9 @@ mod tests {
     fn rebuffs_across_distinct_keys_indict_the_model() {
         let g = governor();
         let now = Instant::now();
-        g.note_rebuff("m", 0, now);
+        g.note_rebuff("m", "key-0", now);
         assert_eq!(g.limit("m", now), 0, "one key is not yet evidence");
-        g.note_rebuff("m", 1, now);
+        g.note_rebuff("m", "key-1", now);
         assert!(g.limit("m", now) > 0, "two distinct keys indicts the model");
     }
 
@@ -323,11 +323,11 @@ mod tests {
     fn evidence_older_than_the_window_is_not_counted() {
         let g = governor();
         let start = Instant::now();
-        g.note_rebuff("m", 0, start);
+        g.note_rebuff("m", "key-0", start);
         // The first rebuff has aged out by the time the second key fails, so the
         // two never coexist as evidence and the model stays ungoverned.
         let later = start + EVIDENCE_WINDOW + Duration::from_secs(1);
-        g.note_rebuff("m", 1, later);
+        g.note_rebuff("m", "key-1", later);
         assert_eq!(g.limit("m", later), 0);
     }
 
@@ -335,8 +335,8 @@ mod tests {
     fn one_models_pressure_does_not_govern_another() {
         let g = governor();
         let now = Instant::now();
-        g.note_rebuff("busy", 0, now);
-        g.note_rebuff("busy", 1, now);
+        g.note_rebuff("busy", "key-0", now);
+        g.note_rebuff("busy", "key-1", now);
         assert!(g.limit("busy", now) > 0);
         assert_eq!(g.limit("quiet", now), 0, "pressure is per model");
     }
@@ -347,8 +347,8 @@ mod tests {
         let now = Instant::now();
         // Four in flight when the pressure shows up, so the cap lands at two.
         let held: Vec<_> = (0..4).map(|_| admit(&g, "m", now).unwrap()).collect();
-        g.note_rebuff("m", 0, now);
-        g.note_rebuff("m", 1, now);
+        g.note_rebuff("m", "key-0", now);
+        g.note_rebuff("m", "key-1", now);
         assert_eq!(g.limit("m", now), 2);
         drop(held);
 
@@ -362,8 +362,8 @@ mod tests {
         let g = governor();
         let now = Instant::now();
         let held: Vec<_> = (0..2).map(|_| admit(&g, "m", now).unwrap()).collect();
-        g.note_rebuff("m", 0, now);
-        g.note_rebuff("m", 1, now);
+        g.note_rebuff("m", "key-0", now);
+        g.note_rebuff("m", "key-1", now);
         drop(held);
         assert_eq!(g.inflight("m"), 0);
         assert!(admit(&g, "m", now).is_some(), "freed slots are reusable");
@@ -384,8 +384,8 @@ mod tests {
         let _quiet = admit(&g, "quiet", now).unwrap();
         assert!(g.pressured(now).is_empty(), "nothing is under pressure yet");
 
-        g.note_rebuff("busy", 0, now);
-        g.note_rebuff("busy", 1, now);
+        g.note_rebuff("busy", "key-0", now);
+        g.note_rebuff("busy", "key-1", now);
         let reported = g.pressured(now);
         assert_eq!(reported.len(), 1, "only the governed model is reported");
         assert_eq!(reported[0].model, "busy");
@@ -403,7 +403,7 @@ mod tests {
         let now = Instant::now();
         let _held: Vec<_> = (0..8).map(|_| admit(&g, "m", now).unwrap()).collect();
         for lane in 0..8 {
-            g.note_rebuff("m", lane, now);
+            g.note_rebuff("m", &format!("key-{lane}"), now);
         }
         assert_eq!(
             g.limit("m", now),
@@ -425,8 +425,8 @@ mod tests {
         let g = governor();
         let start = Instant::now();
         let held: Vec<_> = (0..8).map(|_| admit(&g, "m", start).unwrap()).collect();
-        g.note_rebuff("m", 0, start);
-        g.note_rebuff("m", 1, start);
+        g.note_rebuff("m", "key-0", start);
+        g.note_rebuff("m", "key-1", start);
         assert_eq!(
             g.limit("m", start),
             4,
@@ -437,8 +437,8 @@ mod tests {
         // Now only two requests are in flight — well under the cap of 4.
         let _two: Vec<_> = (0..2).map(|_| admit(&g, "m", start).unwrap()).collect();
         let later = start + ADJUST_COOLDOWN + Duration::from_secs(1);
-        g.note_rebuff("m", 2, later);
-        g.note_rebuff("m", 3, later);
+        g.note_rebuff("m", "key-2", later);
+        g.note_rebuff("m", "key-3", later);
         assert_eq!(
             g.limit("m", later),
             4,
@@ -454,8 +454,8 @@ mod tests {
         for round in 0..12 {
             let limit = g.limit("m", now).max(1);
             let held: Vec<_> = (0..limit).filter_map(|_| admit(&g, "m", now)).collect();
-            g.note_rebuff("m", round * 2, now);
-            g.note_rebuff("m", round * 2 + 1, now);
+            g.note_rebuff("m", &format!("key-{}", round * 2), now);
+            g.note_rebuff("m", &format!("key-{}", round * 2 + 1), now);
             drop(held);
             now += ADJUST_COOLDOWN + Duration::from_secs(1);
         }
@@ -471,8 +471,8 @@ mod tests {
         let g = governor();
         let start = Instant::now();
         let held: Vec<_> = (0..8).map(|_| admit(&g, "m", start).unwrap()).collect();
-        g.note_rebuff("m", 0, start);
-        g.note_rebuff("m", 1, start);
+        g.note_rebuff("m", "key-0", start);
+        g.note_rebuff("m", "key-1", start);
         drop(held);
         assert_eq!(g.limit("m", start), 4);
 
@@ -498,8 +498,8 @@ mod tests {
     fn a_quiet_model_returns_to_ungoverned() {
         let g = governor();
         let start = Instant::now();
-        g.note_rebuff("m", 0, start);
-        g.note_rebuff("m", 1, start);
+        g.note_rebuff("m", "key-0", start);
+        g.note_rebuff("m", "key-1", start);
         assert!(g.limit("m", start) > 0);
         let much_later = start + DISSOLVE_AFTER + Duration::from_secs(1);
         assert_eq!(

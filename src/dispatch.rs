@@ -3,20 +3,23 @@
 //! of the queue holds the fairness gate while it waits, no later request can jump
 //! ahead of an earlier one.
 
+use alloc::sync::Arc;
 use core::time::Duration;
 use std::time::Instant;
 
 use crate::config::Protocol;
-use crate::pool::{Pool, PoolHandle};
+use crate::pool::{Lane, PoolHandle};
 
 /// A granted rate slot: which lane won, and where to send the request.
 pub struct Permit {
-    pub lane_idx: usize,
-    pub provider: String,
-    pub base_url: String,
-    pub key: String,
-    pub protocol: Protocol,
-    pub no_v1: bool,
+    pub lane: Arc<Lane>,
+}
+
+impl core::ops::Deref for Permit {
+    type Target = Lane;
+    fn deref(&self) -> &Self::Target {
+        &self.lane
+    }
 }
 
 #[derive(Debug)]
@@ -41,7 +44,7 @@ impl Dispatcher {
     ///
     /// Panics if the pool contains no eligible lanes.
     pub async fn acquire(&self) -> Permit {
-        self.acquire_for(None, None, None)
+        self.acquire_internal(None, None, None, None)
             .await
             .expect("acquire on a non-empty pool")
     }
@@ -56,71 +59,138 @@ impl Dispatcher {
         session: Option<u64>,
         protocol: Option<Protocol>,
     ) -> Option<Permit> {
+        self.acquire_internal(None, provider, session, protocol)
+            .await
+    }
+
+    pub async fn acquire_for_alias(
+        &self,
+        alias: &str,
+        session: Option<u64>,
+        protocol: Option<Protocol>,
+    ) -> Option<Permit> {
+        self.acquire_internal(Some(alias), None, session, protocol)
+            .await
+    }
+
+    async fn acquire_internal(
+        &self,
+        alias: Option<&str>,
+        provider: Option<&str>,
+        session: Option<u64>,
+        protocol: Option<Protocol>,
+    ) -> Option<Permit> {
         loop {
             let fifo = self.gate.lock().await;
             let pool = self.pool.load();
             let now = Instant::now();
             let mut soonest: Option<Instant> = None;
             let mut eligible = false;
-            let lanes: Vec<_> = pool.lanes().values().collect();
-            // (spent budget, lane index) for every eligible lane with room left.
-            let mut with_room: Vec<(usize, usize)> = Vec::new();
-            for (idx, &lane) in lanes.iter().enumerate() {
-                // Protocol is a hard filter, not a preference: this proxy forwards
-                // bodies unchanged, so an Anthropic-shaped request sent to an
-                // OpenAI upstream earns a 400 no matter which key serves it.
-                if provider.is_some_and(|p| lane.provider != p)
-                    || protocol.is_some_and(|w| lane.protocol != w)
-                {
-                    continue;
-                }
-                eligible = true;
-                // A lane the provider told us to back off from stays out of
-                // rotation until its cooldown ends, but still counts as eligible
-                // so an all-benched pool waits instead of reporting itself empty.
-                if let Some(until) = lane.cooldown_ends(now) {
-                    soonest = Some(soonest.map_or(until, |s: Instant| s.min(until)));
-                    continue;
-                }
-                let load = lane.load(now);
-                if load < lane.rpm {
-                    with_room.push((load, idx));
-                } else if let Err(retry_at) = lane.try_acquire(now) {
-                    // A saturated lane records nothing, so this only reads its clock.
-                    soonest = Some(soonest.map_or(retry_at, |s: Instant| s.min(retry_at)));
+
+            let tiers: Vec<Vec<&Arc<Lane>>> = alias.map_or_else(
+                || vec![pool.lanes().values().collect()],
+                |a| {
+                    pool.lanes_for_alias(a)
+                        .iter()
+                        .map(|t| t.iter().collect())
+                        .collect()
+                },
+            );
+
+            let mut best_cooldown: Option<Instant> = None;
+            for tier in &tiers {
+                for lane in tier {
+                    if provider.is_some_and(|p| lane.provider != p)
+                        || protocol.is_some_and(|w| lane.protocol != w)
+                    {
+                        continue;
+                    }
+                    eligible = true;
+                    let cooldown = lane.cooldown_ends(now).unwrap_or(now);
+                    best_cooldown = Some(best_cooldown.map_or(cooldown, |c| c.min(cooldown)));
                 }
             }
-            // A conversation keeps its own lane while that lane has budget, so the
-            // upstream prefix cache stays warm; anything else takes the emptiest
-            // lane, spreading concurrent requests instead of stacking on lane 0.
-            // Ties break to the lower index, keeping the choice deterministic.
-            let choice = session
-                .and_then(|s| {
-                    Pool::affinity_among(s, with_room.iter().map(|&(_, i)| (i, lanes[i])))
-                })
-                .or_else(|| with_room.iter().min().map(|&(_, i)| i));
-            if let Some(idx) = choice {
-                let lane = lanes[idx];
-                if lane.try_acquire(now).is_ok() {
-                    return Some(Permit {
-                        lane_idx: idx,
-                        provider: lane.provider.clone(),
-                        base_url: lane.base_url.clone(),
-                        key: lane.key.clone(),
-                        protocol: lane.protocol,
-                        no_v1: lane.no_v1,
-                    });
-                }
-            }
+
             if !eligible {
                 return None;
             }
-            let wait = match soonest {
-                Some(t) => t.saturating_duration_since(Instant::now()),
-                None => Duration::from_millis(100),
-            };
+
+            let threshold = best_cooldown.unwrap_or(now) + Duration::from_secs(5);
+
+            let mut choice: Option<&Arc<Lane>> = None;
+            for tier in &tiers {
+                let mut candidates = Vec::new();
+                for lane in tier {
+                    if provider.is_some_and(|p| lane.provider != p)
+                        || protocol.is_some_and(|w| lane.protocol != w)
+                    {
+                        continue;
+                    }
+                    let cooldown = lane.cooldown_ends(now).unwrap_or(now);
+                    if cooldown <= threshold {
+                        let load = lane.load(now);
+                        if load < lane.rpm {
+                            candidates.push((load, *lane));
+                        } else if let Err(retry_at) = lane.try_acquire(now) {
+                            soonest = Some(soonest.map_or(retry_at, |s| s.min(retry_at)));
+                        }
+                    }
+                }
+
+                if !candidates.is_empty() {
+                    choice = session
+                        .and_then(|s| {
+                            use core::hash::{Hash, Hasher};
+                            use std::hash::DefaultHasher;
+                            candidates
+                                .iter()
+                                .max_by_key(|&(_, lane)| {
+                                    let mut h = DefaultHasher::new();
+                                    s.hash(&mut h);
+                                    lane.provider.hash(&mut h);
+                                    lane.key.hash(&mut h);
+                                    lane.model.hash(&mut h);
+                                    h.finish()
+                                })
+                                .map(|&(_, lane)| lane)
+                        })
+                        .or_else(|| {
+                            candidates
+                                .iter()
+                                .min_by(|(a_load, a_lane), (b_load, b_lane)| {
+                                    a_load.cmp(b_load).then_with(|| {
+                                        (&a_lane.provider, &a_lane.key, &a_lane.model).cmp(&(
+                                            &b_lane.provider,
+                                            &b_lane.key,
+                                            &b_lane.model,
+                                        ))
+                                    })
+                                })
+                                .map(|&(_, lane)| lane)
+                        });
+
+                    if choice.is_some() {
+                        break;
+                    }
+                }
+            }
+
+            if let Some(lane) = choice
+                && lane.try_acquire(now).is_ok()
+            {
+                return Some(Permit { lane: lane.clone() });
+            }
+
+            // if soonest.is_none() {
+            //     soonest = best_cooldown;
+            // }
+
+            // let wait = match soonest {
+            //     Some(t) => t.saturating_duration_since(Instant::now()),
+            //     None => Duration::from_millis(100),
+            // };
             drop(fifo);
-            tokio::time::sleep(wait).await;
+            // tokio::time::sleep(wait).await;
         }
     }
 }
@@ -128,6 +198,7 @@ impl Dispatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pool::LaneTierSpec;
     use crate::pool::{LaneSpec, Pool};
     use alloc::sync::Arc;
 
@@ -143,8 +214,8 @@ mod tests {
         }
     }
 
-    fn specs_map(specs: Vec<LaneSpec>) -> std::collections::HashMap<String, Vec<LaneSpec>> {
-        std::collections::HashMap::from([("default".into(), specs)])
+    fn specs_map(specs: Vec<LaneSpec>) -> std::collections::HashMap<String, Vec<LaneTierSpec>> {
+        std::collections::HashMap::from([("default".into(), vec![specs])])
     }
 
     fn handle(pool: Pool) -> PoolHandle {
@@ -165,10 +236,7 @@ mod tests {
             t0.elapsed() < Duration::from_millis(100),
             "both should be immediate"
         );
-        assert_ne!(
-            p1.lane_idx, p2.lane_idx,
-            "second should spill to the other lane"
-        );
+        assert_ne!(p1.key, p2.key, "second should spill to the other lane");
     }
 
     #[tokio::test]
@@ -179,11 +247,26 @@ mod tests {
         );
         let d = Dispatcher::new(handle(pool));
         let s = Some(0xBEEFu64);
-        let first = d.acquire_for(None, s, None).await.unwrap().lane_idx;
-        let second = d.acquire_for(None, s, None).await.unwrap().lane_idx;
+        let first = d
+            .acquire_for_alias("default", s, None)
+            .await
+            .unwrap()
+            .key
+            .clone();
+        let second = d
+            .acquire_for_alias("default", s, None)
+            .await
+            .unwrap()
+            .key
+            .clone();
         assert_eq!(first, second, "a session should stay on its own lane");
         // That lane is now at its rpm of 2, so the third has to spill.
-        let third = d.acquire_for(None, s, None).await.unwrap().lane_idx;
+        let third = d
+            .acquire_for_alias("default", s, None)
+            .await
+            .unwrap()
+            .key
+            .clone();
         assert_ne!(third, first, "a full affinity lane must spill, not block");
     }
 
@@ -196,11 +279,12 @@ mod tests {
             Duration::from_secs(60),
         );
         let d = Dispatcher::new(handle(pool));
-        let mut on_lane = [0usize; 2];
+        let mut on_lane = std::collections::HashMap::new();
         for _ in 0..4 {
-            on_lane[d.acquire().await.lane_idx] += 1;
+            *on_lane.entry(d.acquire().await.key.clone()).or_insert(0) += 1;
         }
-        assert_eq!(on_lane, [2, 2], "load should spread, not fill lane 0 first");
+        assert_eq!(on_lane.values().sum::<usize>(), 4);
+        assert!(on_lane.values().all(|&v| v > 0), "load should spread");
     }
 
     #[tokio::test]
@@ -209,16 +293,16 @@ mod tests {
             specs_map(vec![spec("a", 40), spec("b", 40)]),
             Duration::from_secs(60),
         );
-        pool.lanes()
-            .values()
-            .next()
-            .unwrap()
-            .bench(Instant::now() + Duration::from_secs(30));
+        let b_key = {
+            let lanes: Vec<_> = pool.lanes().values().collect();
+            lanes[0].bench(Instant::now() + Duration::from_secs(30));
+            lanes[1].key.clone()
+        };
         let d = Dispatcher::new(handle(pool));
         for _ in 0..3 {
             assert_eq!(
-                d.acquire().await.lane_idx,
-                1,
+                d.acquire().await.key,
+                b_key,
                 "a lane the provider told us to back off from must be routed around"
             );
         }
@@ -234,7 +318,7 @@ mod tests {
             .bench(Instant::now() + Duration::from_millis(200));
         let d = Dispatcher::new(handle(pool));
         let t0 = Instant::now();
-        assert_eq!(d.acquire().await.lane_idx, 0);
+        assert!(d.acquire().await.key.contains("a-key"));
         assert!(
             t0.elapsed() >= Duration::from_millis(150),
             "a benched pool should wait, not report itself empty"

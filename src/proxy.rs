@@ -752,7 +752,13 @@ pub async fn handle(
             let _ = tx.send(Ok(sse)).await;
         });
 
-        Response::new(Body::from_stream(ReceiverStream::new(rx)))
+        Response::builder()
+            .header(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/event-stream"),
+            )
+            .body(Body::from_stream(ReceiverStream::new(rx)))
+            .expect("Failed to construct streamed response")
     } else {
         let _active_guard = state.metrics.track_active();
 
@@ -862,17 +868,23 @@ async fn handle_core(
 
         // let mut excluded: HashSet<LaneSkeleton> = HashSet::default();
 
-        let pool_guard = state.pool.load();
-        let eligible_lanes = pool_guard.lanes_for_alias(&virtual_model);
+        let queued_at = Instant::now();
+        eprintln!("\n");
+        eprintln!("[{client}] Waiting for rate_slot");
+        let rate_slot = state
+            .dispatch
+            .acquire_for_alias(&virtual_model, session, None)
+            .await;
 
-        let best_lane = select_best_lane(eligible_lanes, Instant::now())
-            .and_then(|(a, b)| eligible_lanes.get(a).map(|x| (x, b)));
-
-        let Some((lane, cooldown_until)) = best_lane else {
+        let Some(permit) = rate_slot else {
+            eprintln!("[{client}] Couldn't get a permit. Will retry in 10s.");
             // avoid spinlocking if somehow no models with cooldowns are available.
             tokio::time::sleep(Duration::from_secs(10)).await;
             continue 'attempt;
         };
+
+        let lane = &permit.lane;
+        let cooldown_until = lane.cooldown_ends(Instant::now());
 
         if let Some(time) = cooldown_until.and_then(|t| t.checked_add(Duration::from_secs(1))) {
             eprintln!(
@@ -886,23 +898,6 @@ async fn handle_core(
             tokio::time::sleep_until(time.into()).await;
             eprintln!("[{client}] ☕☀️ Done sleeping");
         }
-
-        eprintln!("\n");
-        eprintln!("[{client}] Waiting for rate_slot");
-
-        let queued_at = Instant::now();
-        let rate_slot = state
-            .dispatch
-            .acquire_for(Some(lane.provider.as_str()), session, Some(lane.protocol))
-            .await;
-        // Distinguishes "our pool is the bottleneck" from "the provider is
-        // slow" — end to end they look identical.
-
-        eprintln!("[{client}] Checking permit");
-
-        let Some(permit) = rate_slot else {
-            continue 'attempt; // no eligible lane for this target
-        };
 
         let _ = state
             .metrics
@@ -1055,13 +1050,13 @@ async fn handle_core(
                                 This should never happen.",
                             ));
 
-                            eprintln!(
-                                "[{client}] Received and stored {} SSE bytes total",
-                                buffer.len()
-                            );
+                            // eprintln!(
+                            //     "[{client}] Received and stored {} SSE bytes total",
+                            //     buffer.len()
+                            // );
 
                             // API signaled that we're successfully done
-                            if (lane.protocol == Protocol::OpenAi && data == "[Done]")
+                            if (lane.protocol == Protocol::OpenAi && data == "[DONE]")
                                 || (lane.protocol == Protocol::Anthropic
                                     && maybe_json
                                         .as_ref()
@@ -1341,7 +1336,7 @@ async fn handle_core(
 
                 state
                     .governor
-                    .note_rebuff(&lane.model, permit.lane_idx, Instant::now());
+                    .note_rebuff(&lane.model, &lane.key, Instant::now());
             }
         }
 
@@ -1359,55 +1354,7 @@ async fn handle_core(
     }
 }
 
-fn select_best_lane(lanes: &[Arc<Lane>], now: Instant) -> Option<(usize, Option<Instant>)> {
-    #[derive(Debug)]
-    struct LaneRankCooldown {
-        rank: usize,
-        cooldown_until: Option<Instant>,
-    }
-
-    let all = lanes
-        .iter()
-        .enumerate()
-        .map(|(rank, lane)| LaneRankCooldown {
-            rank,
-            cooldown_until: lane.cooldown_ends(now),
-        })
-        .collect::<Vec<_>>();
-
-    let best_time = all
-        .iter()
-        .map(|x| x.cooldown_until.unwrap_or(now))
-        .min()
-        .unwrap_or(now);
-
-    all.iter()
-        .filter(|x| {
-            x.cooldown_until.is_none_or(|x| {
-                x.checked_duration_since(best_time)
-                    .is_none_or(|x| x < Duration::from_secs(5)) // We add 5 seconds to allow for some margin of error in the host-reported retry delay, and also as some leeway for higher priority models
-            })
-        })
-        .min_by_key(|x| x.rank)
-        .map(|x| (x.rank, x.cooldown_until))
-}
-
-// /// Learn a model's context ceiling from the provider's own complaint about it.
-// ///
-// /// Nothing in the OpenAI protocol publishes a context window — `/v1/models`
-// /// carries no such field — so every client is left to guess, and a guess that is
-// /// too high fails deep into a long session rather than at configuration time.
-// /// The providers do know the number, but only say it in the error you get for
-// /// exceeding it. Capturing it there turns a single overflow into a fact the
-// /// catalog can hand to every client afterwards.
-// fn parse_context_limit(body: &str) -> Option<u64> {
-//     const MARKER: &str = "maximum context length is ";
-//     let rest = &body[body.find(MARKER)? + MARKER.len()..];
-//     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-//     digits.parse().ok()
-// }
-
-/// Did upstream answer `200 OK` with a completion containing nothing?
+// Did upstream answer `200 OK` with a completion containing nothing?
 ///
 /// NVIDIA does exactly this when a request's input plus its `max_tokens` exceeds
 /// the model's window: no choices, null usage, and no error of any kind. Only
