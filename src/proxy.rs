@@ -1475,19 +1475,209 @@ async fn handle_core(
 
 // Did upstream answer `200 OK` with a completion containing nothing?
 ///
-/// NVIDIA does exactly this when a request's input plus its `max_tokens` exceeds
-/// the model's window: no choices, null usage, and no error of any kind. Only
-/// overflowing on input *alone* produces an honest 400. Relaying the empty one
-/// unchanged hands the client a success carrying no answer, which surfaces in an
-/// agent harness as an internal error pointing nowhere near the real cause.
+/// Providers like NVIDIA, `OpenRouter`, `vLLM`, Anthropic, or custom gateways may
+/// return `200 OK` with empty completions (e.g. `choices: []`, `content: []`, or
+/// empty/null message content without tool calls) when input + `max_tokens`
+/// exceeds context limits or when an upstream model yields no tokens.
+/// Relaying an empty completion hands the client a success carrying no answer,
+/// which surfaces in agent harnesses as an internal error pointing nowhere near the cause.
 ///
-/// Streaming chunks legitimately carry an empty `choices` array, so this matches
-/// on the buffered `chat.completion` object only.
+/// Streaming chunks legitimately carry partial or empty frames, so chunk objects are excluded.
+fn is_json_content_non_empty(val: &serde_json::Value) -> bool {
+    match val {
+        serde_json::Value::String(s) => !s.trim().is_empty(),
+        serde_json::Value::Array(arr) => arr.iter().any(|item| {
+            if let Some(s) = item.as_str() {
+                !s.trim().is_empty()
+            } else if let Some(obj) = item.as_object() {
+                if let Some(t) = obj.get("text").and_then(|t| t.as_str())
+                    && !t.trim().is_empty()
+                {
+                    return true;
+                }
+                if let Some(type_str) = obj.get("type").and_then(|t| t.as_str())
+                    && type_str != "text"
+                {
+                    return true;
+                }
+                false
+            } else {
+                false
+            }
+        }),
+        _ => false,
+    }
+}
+
+fn is_choice_non_empty(ch: &serde_json::Value) -> bool {
+    let Some(ch) = ch.as_object() else {
+        return false;
+    };
+
+    if let Some(msg_obj) = ch
+        .get("message")
+        .or_else(|| ch.get("delta"))
+        .and_then(|m| m.as_object())
+    {
+        if let Some(tool_calls) = msg_obj.get("tool_calls").and_then(|t| t.as_array())
+            && !tool_calls.is_empty()
+        {
+            return true;
+        }
+        if let Some(func_call) = msg_obj.get("function_call").and_then(|f| f.as_object())
+            && !func_call.is_empty()
+        {
+            return true;
+        }
+        if let Some(refusal) = msg_obj.get("refusal").and_then(|r| r.as_str())
+            && !refusal.trim().is_empty()
+        {
+            return true;
+        }
+        if let Some(content) = msg_obj.get("content")
+            && is_json_content_non_empty(content)
+        {
+            return true;
+        }
+    }
+
+    if let Some(text) = ch.get("text")
+        && is_json_content_non_empty(text)
+    {
+        return true;
+    }
+
+    false
+}
+
+fn is_anthropic_block_non_empty(block: &serde_json::Value) -> bool {
+    if let Some(s) = block.as_str() {
+        return !s.trim().is_empty();
+    }
+    if let Some(obj) = block.as_object() {
+        let block_type = obj.get("type").and_then(|t| t.as_str()).unwrap_or("text");
+        match block_type {
+            "text" => obj
+                .get("text")
+                .and_then(|t| t.as_str())
+                .is_some_and(|s| !s.trim().is_empty()),
+            "thinking" => obj
+                .get("thinking")
+                .and_then(|t| t.as_str())
+                .is_some_and(|s| !s.trim().is_empty()),
+            "tool_use" | "tool_calls" => true,
+            _ => {
+                if let Some(t) = obj.get("text").and_then(|t| t.as_str()) {
+                    !t.trim().is_empty()
+                } else {
+                    true
+                }
+            }
+        }
+    } else {
+        false
+    }
+}
+
 fn is_empty_completion(v: &serde_json::Value) -> bool {
-    v.get("object").and_then(|o| o.as_str()) == Some("chat.completion")
-        && v.get("choices")
-            .and_then(|c| c.as_array())
-            .is_some_and(alloc::vec::Vec::is_empty)
+    let Some(obj) = v.as_object() else {
+        return false;
+    };
+
+    let object_type = obj.get("object").and_then(|o| o.as_str());
+    if matches!(
+        object_type,
+        Some("chat.completion.chunk" | "text_completion.chunk")
+    ) {
+        return false;
+    }
+
+    let msg_type = obj.get("type").and_then(|t| t.as_str());
+    if matches!(
+        msg_type,
+        Some(
+            "message_delta"
+                | "content_block_delta"
+                | "message_start"
+                | "content_block_start"
+        )
+    ) {
+        return false;
+    }
+
+    if obj.contains_key("error") || obj.contains_key("data") {
+        return false;
+    }
+
+    // Anthropic API format
+    if msg_type == Some("message")
+        || (obj.get("role").and_then(|r| r.as_str()) == Some("assistant")
+            && !obj.contains_key("choices"))
+    {
+        let Some(content) = obj.get("content") else {
+            return true;
+        };
+        if content.is_null() {
+            return true;
+        }
+        if let Some(arr) = content.as_array() {
+            if arr.is_empty() {
+                return true;
+            }
+            return !arr.iter().any(is_anthropic_block_non_empty);
+        }
+        if let Some(s) = content.as_str() {
+            return s.trim().is_empty();
+        }
+        return false;
+    }
+
+    // OpenAI API format
+    let is_completion_object = matches!(
+        object_type,
+        Some("chat.completion" | "chat_completion" | "text_completion" | "completion")
+    );
+
+    if obj.contains_key("choices") || is_completion_object {
+        let Some(choices) = obj.get("choices") else {
+            return true;
+        };
+        if choices.is_null() {
+            return true;
+        }
+        let Some(arr) = choices.as_array() else {
+            return true;
+        };
+        if arr.is_empty() {
+            return true;
+        }
+        return !arr.iter().any(is_choice_non_empty);
+    }
+
+    // Gemini API format
+    if obj.contains_key("candidates") {
+        let Some(candidates) = obj.get("candidates") else {
+            return true;
+        };
+        if candidates.is_null() {
+            return true;
+        }
+        let Some(arr) = candidates.as_array() else {
+            return true;
+        };
+        if arr.is_empty() {
+            return true;
+        }
+        return !arr.iter().any(|cand| {
+            cand.as_object()
+                .and_then(|c| c.get("content"))
+                .and_then(|c| c.get("parts"))
+                .and_then(|p| p.as_array())
+                .is_some_and(|parts| parts.iter().any(is_json_content_non_empty))
+        });
+    }
+
+    false
 }
 
 // /// Relay a buffered upstream response back to the client, recording token usage
@@ -2121,7 +2311,32 @@ mod tests {
             "an empty choices array is never a valid completion"
         );
 
-        // A real answer, a streaming chunk, and an unrelated 200 must all pass.
+        // Choices empty without object: "chat.completion"
+        assert!(is_empty_completion(&json(r#"{"id":"1","choices":[]}"#)));
+
+        // Choices with empty, null, or whitespace content and no tool calls
+        assert!(is_empty_completion(&json(
+            r#"{"choices":[{"message":{"role":"assistant","content":""}}]}"#
+        )));
+        assert!(is_empty_completion(&json(
+            r#"{"choices":[{"message":{"role":"assistant","content":"  \n\t"}}]}"#
+        )));
+        assert!(is_empty_completion(&json(
+            r#"{"choices":[{"message":{"role":"assistant","content":null}}]}"#
+        )));
+        assert!(is_empty_completion(&json(
+            r#"{"choices":[{"message":{"role":"assistant"}}]}"#
+        )));
+
+        // Anthropic format empty completions
+        assert!(is_empty_completion(&json(
+            r#"{"type":"message","role":"assistant","content":[]}"#
+        )));
+        assert!(is_empty_completion(&json(
+            r#"{"type":"message","role":"assistant","content":[{"type":"text","text":""}]}"#
+        )));
+
+        // A real answer, a streaming chunk, tool calls, and an unrelated 200 must all pass.
         assert!(!is_empty_completion(&json(
             r#"{"object":"chat.completion","choices":[{"message":{"content":"hi"}}]}"#
         )));
@@ -2129,6 +2344,18 @@ mod tests {
             r#"{"object":"chat.completion.chunk","choices":[]}"#
         )));
         assert!(!is_empty_completion(&json(r#"{"data":[{"id":"m"}]}"#)));
+
+        // Tool calls are valid completions, not empty
+        assert!(!is_empty_completion(&json(
+            r#"{"choices":[{"message":{"content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"}}]}}]}"#
+        )));
+        assert!(!is_empty_completion(&json(
+            r#"{"type":"message","role":"assistant","content":[{"type":"tool_use","id":"1","name":"f","input":{}}]}"#
+        )));
+        // Thinking blocks in Anthropic format are valid completions
+        assert!(!is_empty_completion(&json(
+            r#"{"type":"message","role":"assistant","content":[{"type":"thinking","thinking":"let me think..."}]}"#
+        )));
     }
 
     // #[test]
