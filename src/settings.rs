@@ -587,6 +587,8 @@ pub struct LimitsReq {
     pub history_days: Option<u32>,
     /// Source addresses permitted to reach the proxy. Empty allows everyone.
     pub allow_from: Option<Vec<String>>,
+    /// Per-model pricing assumptions ($/`MTok` in, $/`MTok` out) for the savings view.
+    pub model_rates: Option<std::collections::HashMap<String, crate::ledger::Rate>>,
 }
 
 /// Update operational limits.
@@ -627,6 +629,26 @@ pub async fn limits(State(state): State<Arc<AppState>>, Json(req): Json<LimitsRe
                 }
             }
             store.settings.allow_from = list;
+        }
+        if let Some(rates) = req.model_rates {
+            let mut clean = std::collections::HashMap::with_capacity(rates.len());
+            for (model, rate) in rates {
+                let model = model.trim().to_string();
+                if model.is_empty() {
+                    return bad_request("model name in model_rates must not be empty");
+                }
+                if !rate.input_per_mtok.is_finite()
+                    || !rate.output_per_mtok.is_finite()
+                    || rate.input_per_mtok < 0.0
+                    || rate.output_per_mtok < 0.0
+                {
+                    return bad_request(&format!(
+                        "rates for '{model}' must be finite non-negative numbers"
+                    ));
+                }
+                clean.insert(model, rate);
+            }
+            store.settings.model_rates = clean;
         }
         store.clone()
     };

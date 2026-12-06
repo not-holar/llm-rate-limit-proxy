@@ -6,24 +6,33 @@
   :root {
     /* Instrument panel, not a storefront: near-black chassis, hairline rules,
        one signal colour used sparingly so it still means something. */
-    --bg:      #07080a;
-    --panel:   #0d0f12;
+    --bg: #07080a;
+    --panel: #0d0f12;
     --panel-2: #111419;
-    --line:    #1b1f26;
-    --line-2:  #262c35;
-    --ink:     #c6ccd4;
-    --ink-2:   #8b939e;
-    --dim:     #5a626d;
-    --accent:  #f0883e;
-    --accent-d:#7a4a22;
-    --ok:      #5bbf7a;
-    --warn:    #e0a83c;
-    --err:     #e0574f;
+    --line: #1b1f26;
+    --line-2: #262c35;
+    --ink: #c6ccd4;
+    --ink-2: #8b939e;
+    --dim: #5a626d;
+    --accent: #f0883e;
+    --accent-d: #7a4a22;
+    --ok: #5bbf7a;
+    --warn: #e0a83c;
+    --err: #e0574f;
     --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, "DejaVu Sans Mono",
       "Cascadia Mono", Consolas, monospace;
   }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body {
+    margin: 0;
+    height: 100%;
+  }
+
   body {
     background: var(--bg);
     color: var(--ink);
@@ -32,165 +41,766 @@
     line-height: 1.45;
     -webkit-font-smoothing: antialiased;
   }
+
   /* Scanline texture — the only decoration, and it reads as a CRT rather than
      as branding. Fixed so it never scrolls with content. */
   body::after {
     content: "";
-    position: fixed; inset: 0; pointer-events: none; z-index: 99;
-    background: repeating-linear-gradient(
-      180deg, rgba(255,255,255,.014) 0 1px, transparent 1px 3px);
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 99;
+    background: repeating-linear-gradient(180deg, rgba(255, 255, 255, .014) 0 1px, transparent 1px 3px);
   }
-  a { color: var(--accent); text-decoration: none; }
-  .wrap { max-width: 1240px; margin: 0 auto; padding: 0 16px 48px; }
+
+  a {
+    color: var(--accent);
+    text-decoration: none;
+  }
+
+  .wrap {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 0 16px 48px;
+  }
 
   /* --- status bar ------------------------------------------------------- */
   header {
-    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
     border-bottom: 1px solid var(--line-2);
-    padding: 9px 0; margin-bottom: 14px;
+    padding: 9px 0;
+    margin-bottom: 14px;
   }
+
   .mark {
-    font-size: 12px; font-weight: 700; color: var(--ink);
-    letter-spacing: 0; text-transform: none;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink);
+    letter-spacing: 0;
+    text-transform: none;
   }
-  .mark b { color: var(--accent); font-weight: 700; }
-  .tag { color: var(--dim); font-size: 11px; letter-spacing: 0; text-transform: none; }
-  .strip { margin-left: auto; display: flex; gap: 0; flex-wrap: wrap; }
+
+  .mark b {
+    color: var(--accent);
+    font-weight: 700;
+  }
+
+  .tag {
+    color: var(--dim);
+    font-size: 11px;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  .strip {
+    margin-left: auto;
+    display: flex;
+    gap: 0;
+    flex-wrap: wrap;
+  }
+
   .strip div {
-    color: var(--dim); font-size: 11px; text-transform: none; letter-spacing: 0;
-    padding: 0 12px; border-left: 1px solid var(--line);
-    display: flex; align-items: baseline; gap: 6px;
+    color: var(--dim);
+    font-size: 11px;
+    text-transform: none;
+    letter-spacing: 0;
+    padding: 0 12px;
+    border-left: 1px solid var(--line);
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
   }
-  .strip div:first-child { border-left: 0; }
+
+  .strip div:first-child {
+    border-left: 0;
+  }
+
   .strip b {
-    display: inline; color: var(--ink); font-size: 12px;
-    font-variant-numeric: tabular-nums; font-weight: 600;
+    display: inline;
+    color: var(--ink);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
   }
-  .live { color: var(--ok); }
-  .live::before { content: "\25CF "; font-size: 9px; animation: blink 1.6s steps(1) infinite; }
-  @keyframes blink { 50% { opacity: .25; } }
+
+  .live {
+    color: var(--ok);
+  }
+
+  .live::before {
+    content: "\25CF ";
+    font-size: 9px;
+    animation: blink 1.6s steps(1) infinite;
+  }
+
+  @keyframes blink {
+    50% {
+      opacity: .25;
+    }
+  }
 
   /* --- nav: bracketed selector ------------------------------------------ */
-  nav { display: flex; gap: 0; margin: 0 0 14px; border-bottom: 1px solid var(--line); }
+  nav {
+    display: flex;
+    gap: 0;
+    margin: 0 0 14px;
+    border-bottom: 1px solid var(--line);
+  }
+
   nav button {
-    background: none; border: 0; border-bottom: 1px solid transparent;
-    color: var(--dim); font-family: var(--mono); font-size: 12px;
-    letter-spacing: 0; text-transform: none; padding: 7px 14px;
-    cursor: pointer; transition: color .12s, background .12s; margin-bottom: -1px;
+    background: none;
+    border: 0;
+    border-bottom: 1px solid transparent;
+    color: var(--dim);
+    font-family: var(--mono);
+    font-size: 12px;
+    letter-spacing: 0;
+    text-transform: none;
+    padding: 7px 14px;
+    cursor: pointer;
+    transition: color .12s, background .12s;
+    margin-bottom: -1px;
   }
-  nav button::before { content: "[ "; opacity: 0; }
-  nav button::after  { content: " ]"; opacity: 0; }
-  nav button:hover { color: var(--ink-2); }
+
+  nav button::before {
+    content: "[ ";
+    opacity: 0;
+  }
+
+  nav button::after {
+    content: " ]";
+    opacity: 0;
+  }
+
+  nav button:hover {
+    color: var(--ink-2);
+  }
+
   nav button[aria-selected="true"] {
-    color: var(--accent); border-color: var(--accent); background: rgba(240,136,62,.05);
+    color: var(--accent);
+    border-color: var(--accent);
+    background: rgba(240, 136, 62, .05);
   }
+
   nav button[aria-selected="true"]::before,
-  nav button[aria-selected="true"]::after { opacity: .55; }
+  nav button[aria-selected="true"]::after {
+    opacity: .55;
+  }
 
   /* --- panels: hard-edged modules with an inset label -------------------- */
-  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 0; }
-  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
-  .tile { padding: 9px 12px 11px; position: relative; }
-  .tile .k {
-    color: var(--dim); font-size: 11px; letter-spacing: 0; text-transform: none;
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 0;
   }
-  .tile .v {
-    font-size: 21px; margin-top: 3px; font-variant-numeric: tabular-nums;
-    letter-spacing: -0.01em; font-weight: 600; color: var(--ink);
-  }
-  .tile .v small { font-size: 11px; color: var(--dim); font-weight: 400; }
-  .tile .bar { margin-top: 7px; }
-  .tile.accent { border-color: var(--accent-d); }
-  .tile.accent .v { color: var(--accent); }
 
-  section.grid { display: grid; grid-template-columns: 2fr 1fr; gap: 8px; margin-top: 8px; }
-  @media (max-width: 820px) { section.grid { grid-template-columns: 1fr; } nav { overflow-x: auto; } }
-  .card { padding: 0 0 10px; }
-  .card h2 {
-    font-size: 11px; letter-spacing: 0; text-transform: none; color: var(--ink-2);
-    margin: 0 0 9px; font-weight: 600; padding: 6px 12px;
-    background: var(--panel-2); border-bottom: 1px solid var(--line);
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 8px;
   }
-  .card h2::before { content: "\2500\2500 "; color: var(--dim); }
-  .card > *:not(h2) { margin-left: 12px; margin-right: 12px; }
-  .card > table { width: calc(100% - 24px); }
+
+  .tile {
+    padding: 9px 12px 11px;
+    position: relative;
+  }
+
+  .tile .k {
+    color: var(--dim);
+    font-size: 11px;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  .tile .v {
+    font-size: 21px;
+    margin-top: 3px;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .tile .v small {
+    font-size: 11px;
+    color: var(--dim);
+    font-weight: 400;
+  }
+
+  .tile .bar {
+    margin-top: 7px;
+  }
+
+  .tile.accent {
+    border-color: var(--accent-d);
+  }
+
+  .tile.accent .v {
+    color: var(--accent);
+  }
+
+  section.grid {
+    display: grid;
+    grid-template-columns: 2fr 1fr;
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  @media (max-width: 820px) {
+    section.grid {
+      grid-template-columns: 1fr;
+    }
+
+    nav {
+      overflow-x: auto;
+    }
+  }
+
+  .card {
+    padding: 0 0 10px;
+  }
+
+  .card h2 {
+    font-size: 11px;
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--ink-2);
+    margin: 0 0 9px;
+    font-weight: 600;
+    padding: 6px 12px;
+    background: var(--panel-2);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .card h2::before {
+    content: "\2500\2500 ";
+    color: var(--dim);
+  }
+
+  .card>*:not(h2) {
+    margin-left: 12px;
+    margin-right: 12px;
+  }
+
+  .card>table {
+    width: calc(100% - 24px);
+  }
 
   /* --- dense tables ------------------------------------------------------ */
-  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+  }
+
+  th,
+  td {
+    text-align: left;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+  }
+
   th {
-    color: var(--dim); font-size: 11px; letter-spacing: 0; text-transform: none;
-    cursor: pointer; user-select: none; font-weight: 600;
+    color: var(--dim);
+    font-size: 11px;
+    letter-spacing: 0;
+    text-transform: none;
+    cursor: pointer;
+    user-select: none;
+    font-weight: 600;
     border-bottom-color: var(--line-2);
   }
-  th.num, td.num { text-align: right; }
-  tbody tr:hover { background: rgba(240,136,62,.045); }
-  tbody tr:hover td.name { color: var(--accent); }
-  td.name { color: var(--ink); }
-  .muted { color: var(--dim); }
+
+  th.num,
+  td.num {
+    text-align: right;
+  }
+
+  tbody tr:hover {
+    background: rgba(240, 136, 62, .045);
+  }
+
+  tbody tr:hover td.name {
+    color: var(--accent);
+  }
+
+  td.name {
+    color: var(--ink);
+  }
+
+  .muted {
+    color: var(--dim);
+  }
+
   /* Two cues worth having: a slow worst-case first token, and truncation.
      Both mean "look here" and neither is an error the status column shows. */
-  td.slow  { color: var(--warn); }
-  td.warnv { color: var(--err); }
-  .chip {
-    display: inline-block; padding: 0 5px; border-radius: 0; font-size: 11px;
-    border: 1px solid var(--line-2); color: var(--ink-2);
+  td.slow {
+    color: var(--warn);
   }
-  .chip.ok  { color: var(--ok);  border-color: rgba(91,191,122,.4); }
-  .chip.err { color: var(--err); border-color: rgba(224,87,79,.4); }
+
+  td.warnv {
+    color: var(--err);
+  }
+
+  .chip {
+    display: inline-block;
+    padding: 0 5px;
+    border-radius: 0;
+    font-size: 11px;
+    border: 1px solid var(--line-2);
+    color: var(--ink-2);
+  }
+
+  .chip.ok {
+    color: var(--ok);
+    border-color: rgba(91, 191, 122, .4);
+  }
+
+  .chip.err {
+    color: var(--err);
+    border-color: rgba(224, 87, 79, .4);
+  }
 
   /* --- meters ------------------------------------------------------------ */
-  .meter { height: 4px; background: var(--line); border-radius: 0; overflow: hidden; }
-  .meter > i { display: block; height: 100%; background: var(--accent); }
-  .lane { display: grid; grid-template-columns: 1fr auto; gap: 3px 12px; align-items: center; margin-bottom: 9px; }
-  .lane .lbl { font-size: 12px; color: var(--ink); }
-  .lane .val { color: var(--dim); font-size: 11px; }
-  .lane .meter { grid-column: 1 / -1; }
-
-  svg .axis { stroke: var(--line); }
-  svg .spark { fill: none; stroke: var(--accent); stroke-width: 1.4; }
-  svg .fillarea { fill: rgba(240,136,62,.09); }
-
-  .empty { color: var(--dim); padding: 16px 0; font-size: 12px; }
-  .empty::before { content: "\2014 "; }
-  .hidden { display: none; }
-  .fade { opacity: 0; animation: rise .28s ease-out forwards; }
-  @keyframes rise { to { opacity: 1; } }
-  .alert {
-    margin-bottom: 8px; border-color: var(--accent-d);
-    background: linear-gradient(90deg, rgba(240,136,62,.07), transparent 45%);
+  .meter {
+    height: 4px;
+    background: var(--line);
+    border-radius: 0;
+    overflow: hidden;
   }
-  .alert-head { padding: 7px 12px 0; color: var(--accent); font-weight: 600; }
-  .alert-body { padding: 2px 12px 8px; color: var(--ink-2); font-size: 11px; }
+
+  .meter>i {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+  }
+
+  .lane {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 3px 12px;
+    align-items: center;
+    margin-bottom: 9px;
+  }
+
+  .lane .lbl {
+    font-size: 12px;
+    color: var(--ink);
+  }
+
+  .lane .val {
+    color: var(--dim);
+    font-size: 11px;
+  }
+
+  .lane .meter {
+    grid-column: 1 / -1;
+  }
+
+  svg .axis {
+    stroke: var(--line);
+  }
+
+  svg .spark {
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 1.4;
+  }
+
+  svg .fillarea {
+    fill: rgba(240, 136, 62, .09);
+  }
+
+  .empty {
+    color: var(--dim);
+    padding: 16px 0;
+    font-size: 12px;
+  }
+
+  .empty::before {
+    content: "\2014 ";
+  }
+
+  .hidden {
+    display: none;
+  }
+
+  .fade {
+    opacity: 0;
+    animation: rise .28s ease-out forwards;
+  }
+
+  @keyframes rise {
+    to {
+      opacity: 1;
+    }
+  }
+
+  .alert {
+    margin-bottom: 8px;
+    border-color: var(--accent-d);
+    background: linear-gradient(90deg, rgba(240, 136, 62, .07), transparent 45%);
+  }
+
+  .alert-head {
+    padding: 7px 12px 0;
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .alert-body {
+    padding: 2px 12px 8px;
+    color: var(--ink-2);
+    font-size: 11px;
+  }
 
   /* --- settings forms ---------------------------------------------------- */
   form.row {
-    display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
-    padding: 8px 12px 2px; border-top: 1px solid var(--line);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    padding: 8px 12px 2px;
+    border-top: 1px solid var(--line);
   }
-  form.row input[type=text], form.row input:not([type]), form.row input[type=password],
+
+  form.row input[type=text],
+  form.row input:not([type]),
+  form.row input[type=password],
   form.row input[type=number] {
-    background: var(--bg); border: 1px solid var(--line-2); color: var(--ink);
-    font-family: var(--mono); font-size: 12px; padding: 4px 7px; border-radius: 0;
+    background: var(--bg);
+    border: 1px solid var(--line-2);
+    color: var(--ink);
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 4px 7px;
+    border-radius: 0;
   }
-  form.row input:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
-  form.row label { color: var(--dim); font-size: 11px; display: inline-flex; gap: 5px; align-items: center; }
-  form.row button, .rowbtn {
-    background: var(--panel-2); border: 1px solid var(--line-2); color: var(--ink);
-    font-family: var(--mono); font-size: 11px; padding: 4px 10px; cursor: pointer;
-    border-radius: 0; transition: border-color .12s, color .12s;
+
+  form.row input:focus {
+    outline: 1px solid var(--accent);
+    border-color: var(--accent);
   }
-  form.row button:hover, .rowbtn:hover { color: var(--accent); border-color: var(--accent); }
-  .rowbtn.danger:hover { color: var(--err); border-color: var(--err); }
+
+  form.row label {
+    color: var(--dim);
+    font-size: 11px;
+    display: inline-flex;
+    gap: 5px;
+    align-items: center;
+  }
+
+  form.row button,
+  .rowbtn {
+    background: var(--panel-2);
+    border: 1px solid var(--line-2);
+    color: var(--ink);
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 4px 10px;
+    cursor: pointer;
+    border-radius: 0;
+    transition: border-color .12s, color .12s;
+  }
+
+  form.row button:hover,
+  .rowbtn:hover {
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .rowbtn.danger:hover {
+    color: var(--err);
+    border-color: var(--err);
+  }
+
   .secret {
-    display: block; margin-top: 6px; padding: 7px 9px; background: var(--bg);
-    border: 1px dashed var(--accent-d); color: var(--accent); word-break: break-all;
+    display: block;
+    margin-top: 6px;
+    padding: 7px 9px;
+    background: var(--bg);
+    border: 1px dashed var(--accent-d);
+    color: var(--accent);
+    word-break: break-all;
+  }
+
+  /* --- live sessions ----------------------------------------------------- */
+  .sessions-bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+    padding: 6px 10px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+  }
+
+  .sessions-bar .muted {
+    font-size: 11px;
+  }
+
+  .sessions-bar .spacer {
+    margin-left: auto;
+  }
+
+  .sessions-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+    gap: 10px;
+    align-items: start;
+  }
+
+  @media (max-width: 500px) {
+    .sessions-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .session-slot:empty {
+    display: none;
+  }
+
+  .session-card {
+    background: var(--panel);
+    border: 1px solid var(--line-2);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .session-card.is-active {
+    border-color: var(--accent-d);
+  }
+
+  .session-head {
+    padding: 7px 10px;
+    background: var(--panel-2);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+
+  .session-id {
+    font-weight: 700;
+    color: var(--ink);
+    font-size: 11px;
+  }
+
+  .session-meta {
+    color: var(--ink-2);
+    font-size: 11px;
+  }
+
+  .session-head .chip {
+    margin-left: auto;
+  }
+
+  .session-body {
+    padding: 8px 10px;
+    max-height: 320px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 11px;
+  }
+
+  .turn-hdr {
+    color: var(--ink-2);
+    border-bottom: 1px dashed var(--line);
+    padding: 3px 0;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  details.attempt {
+    border-left: 2px solid var(--line-2);
+    padding-left: 8px;
+    margin: 2px 0;
+  }
+
+  details.attempt[open] {
+    border-left-color: var(--accent);
+  }
+
+  details.attempt.ok {
+    border-left-color: var(--ok);
+  }
+
+  details.attempt.err {
+    border-left-color: var(--err);
+  }
+
+  details.attempt>summary {
+    cursor: pointer;
+    color: var(--ink-2);
+    user-select: none;
+    list-style: none;
+  }
+
+  details.attempt>summary::before {
+    content: "\25B8 ";
+    color: var(--dim);
+  }
+
+  details.attempt[open]>summary::before {
+    content: "\25BE ";
+    color: var(--accent);
+  }
+
+  .ev-line {
+    color: var(--dim);
+    padding: 1px 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .ev-line.info {
+    color: var(--ink-2);
+  }
+
+  .ev-line.ok {
+    color: var(--ok);
+  }
+
+  .ev-line.warn {
+    color: var(--warn);
+  }
+
+  .ev-line.err {
+    color: var(--err);
+  }
+
+  .sessions-section-title {
+    margin: 18px 0 8px;
+    font-size: 11px;
+    color: var(--dim);
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 4px;
+  }
+
+  /* --- settings UX improvements ------------------------------------------ */
+  .target-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: center;
+    white-space: normal;
+  }
+
+  .target-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 6px;
+    background: var(--bg);
+    border: 1px solid var(--line-2);
+    color: var(--ink);
+    font-size: 11px;
+    cursor: grab;
+    user-select: none;
+  }
+
+  .target-chip:active {
+    cursor: grabbing;
+  }
+
+  .target-chip.dragging {
+    opacity: 0.4;
+    border-color: var(--accent);
+  }
+
+  .target-chip.drag-over {
+    border-color: var(--accent);
+    background: rgba(240, 136, 62, .12);
+  }
+
+  .target-chip .grip {
+    color: var(--dim);
+    font-size: 10px;
+  }
+
+  .target-chip .del-t {
+    background: none;
+    border: 0;
+    color: var(--dim);
+    cursor: pointer;
+    padding: 0 2px;
+    font-family: var(--mono);
+    font-size: 11px;
+    line-height: 1;
+  }
+
+  .target-chip .del-t:hover {
+    color: var(--err);
+  }
+
+  .inline-edit {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .inline-num {
+    width: 72px;
+    background: var(--bg);
+    border: 1px solid var(--line-2);
+    color: var(--ink);
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 2px 5px;
+  }
+
+  .inline-num:focus {
+    outline: 1px solid var(--accent);
+    border-color: var(--accent);
+  }
+
+  .inline-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    font-size: 11px;
+    color: var(--ink-2);
+  }
+
+  .inline-toggle input {
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  .allow-ta {
+    width: 100%;
+    background: var(--bg);
+    border: 1px solid var(--line-2);
+    color: var(--ink);
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 6px 8px;
+    resize: vertical;
+  }
+
+  .allow-ta:focus {
+    outline: 1px solid var(--accent);
+    border-color: var(--accent);
   }
 
   footer {
-    margin-top: 20px; color: var(--dim); font-size: 11px;
-    letter-spacing: 0; text-transform: none;
-    border-top: 1px solid var(--line); padding-top: 9px;
+    margin-top: 20px;
+    color: var(--dim);
+    font-size: 11px;
+    letter-spacing: 0;
+    text-transform: none;
+    border-top: 1px solid var(--line);
+    padding-top: 9px;
   }
 </style>
 
@@ -221,6 +831,7 @@
 
   <nav id="tabs">
     <button data-tab="overview" aria-selected="true">Overview</button>
+    <button data-tab="sessions">Sessions</button>
     <button data-tab="models">Models</button>
     <button data-tab="clients">Clients</button>
     <button data-tab="savings">Savings</button>
@@ -232,10 +843,25 @@
   <!-- OVERVIEW -->
   <div id="overview" class="tab">
     <div class="tiles">
-      <div class="panel tile accent"><div class="k">Requests</div><div class="v" id="t-req">0</div></div>
-      <div class="panel tile"><div class="k">Success rate</div><div class="v" id="t-succ">–</div><div class="bar"><div class="meter"><i id="t-succ-bar" style="width:0%"></i></div></div></div>
-      <div class="panel tile"><div class="k">Throughput</div><div class="v" id="t-rpm">0<small> req/min</small></div></div>
-      <div class="panel tile"><div class="k">Tokens moved</div><div class="v" id="t-tok">0</div></div>
+      <div class="panel tile accent">
+        <div class="k">Requests</div>
+        <div class="v" id="t-req">0</div>
+      </div>
+      <div class="panel tile">
+        <div class="k">Success rate</div>
+        <div class="v" id="t-succ">–</div>
+        <div class="bar">
+          <div class="meter"><i id="t-succ-bar" style="width:0%"></i></div>
+        </div>
+      </div>
+      <div class="panel tile">
+        <div class="k">Throughput</div>
+        <div class="v" id="t-rpm">0<small> req/min</small></div>
+      </div>
+      <div class="panel tile">
+        <div class="k">Tokens moved</div>
+        <div class="v" id="t-tok">0</div>
+      </div>
     </div>
     <section class="grid">
       <div class="panel card">
@@ -245,9 +871,28 @@
       </div>
       <div class="panel card">
         <h2>Top models</h2>
-        <table><tbody id="top-models"></tbody></table>
+        <table>
+          <tbody id="top-models"></tbody>
+        </table>
       </div>
     </section>
+  </div>
+
+  <!-- SESSIONS -->
+  <div id="sessions" class="tab hidden">
+    <div class="sessions-bar">
+      <span class="chip" id="sse-status">connecting…</span>
+      <span class="muted">active: <b id="sess-active-cnt">0</b></span>
+      <span class="muted">completed: <b id="sess-done-cnt">0</b></span>
+      <span class="spacer"></span>
+      <button class="rowbtn" id="sess-clear-done" type="button">clear completed</button>
+    </div>
+    <div id="sessions-empty" class="empty">waiting for live requests…</div>
+    <div id="sessions-grid" class="sessions-grid"></div>
+    <div id="sessions-done-wrap" class="hidden">
+      <div class="sessions-section-title">Completed (moved 10s after last turn)</div>
+      <div id="sessions-done-grid" class="sessions-grid"></div>
+    </div>
   </div>
 
   <!-- MODELS -->
@@ -255,18 +900,20 @@
     <div class="panel card">
       <h2>Models — by traffic</h2>
       <table id="tbl-models">
-        <thead><tr>
-          <th data-k="model">Model</th>
-          <th class="num" data-k="requests">Requests</th>
-          <th class="num" data-k="avg_ttft_ms">TTFT</th>
-          <th class="num" data-k="max_ttft_ms">TTFT max</th>
-          <th class="num" data-k="avg_tokens_per_sec">Tok/s</th>
-          <th class="num" data-k="avg_latency_ms">Avg latency</th>
-          <th class="num" data-k="truncated">Truncated</th>
-          <th class="num" data-k="tool_calls">Tool calls</th>
-          <th class="num" data-k="prompt_tokens">Prompt tok</th>
-          <th class="num" data-k="completion_tokens">Compl tok</th>
-        </tr></thead>
+        <thead>
+          <tr>
+            <th data-k="model">Model</th>
+            <th class="num" data-k="requests">Requests</th>
+            <th class="num" data-k="avg_ttft_ms">TTFT</th>
+            <th class="num" data-k="max_ttft_ms">TTFT max</th>
+            <th class="num" data-k="avg_tokens_per_sec">Tok/s</th>
+            <th class="num" data-k="avg_latency_ms">Avg latency</th>
+            <th class="num" data-k="truncated">Truncated</th>
+            <th class="num" data-k="tool_calls">Tool calls</th>
+            <th class="num" data-k="prompt_tokens">Prompt tok</th>
+            <th class="num" data-k="completion_tokens">Compl tok</th>
+          </tr>
+        </thead>
         <tbody></tbody>
       </table>
     </div>
@@ -275,23 +922,37 @@
   <!-- SAVINGS -->
   <div id="savings" class="tab hidden">
     <div class="tiles">
-      <div class="panel tile accent"><div class="k">Avoided spend</div><div class="v" id="sv-total">$0</div></div>
-      <div class="panel tile"><div class="k">Tokens served</div><div class="v" id="sv-tok">0</div></div>
-      <div class="panel tile"><div class="k">Requests</div><div class="v" id="sv-req">0</div></div>
-      <div class="panel tile"><div class="k">Actually paid</div><div class="v" id="sv-paid">$0</div></div>
+      <div class="panel tile accent">
+        <div class="k">Avoided spend</div>
+        <div class="v" id="sv-total">$0</div>
+      </div>
+      <div class="panel tile">
+        <div class="k">Tokens served</div>
+        <div class="v" id="sv-tok">0</div>
+      </div>
+      <div class="panel tile">
+        <div class="k">Requests</div>
+        <div class="v" id="sv-req">0</div>
+      </div>
+      <div class="panel tile">
+        <div class="k">Actually paid</div>
+        <div class="v" id="sv-paid">$0</div>
+      </div>
     </div>
     <div class="panel card">
       <h2>By model — lifetime, across restarts</h2>
       <table id="tbl-savings">
-        <thead><tr>
-          <th>Model</th>
-          <th class="num">Requests</th>
-          <th class="num">Prompt tok</th>
-          <th class="num">Compl tok</th>
-          <th class="num">In $/Mtok</th>
-          <th class="num">Out $/Mtok</th>
-          <th class="num">Avoided</th>
-        </tr></thead>
+        <thead>
+          <tr>
+            <th>Model</th>
+            <th class="num">Requests</th>
+            <th class="num">Prompt tok</th>
+            <th class="num">Compl tok</th>
+            <th class="num">In $/Mtok</th>
+            <th class="num">Out $/Mtok</th>
+            <th class="num">Avoided</th>
+          </tr>
+        </thead>
         <tbody></tbody>
       </table>
       <div class="muted" id="sv-note" style="font-size:11px;margin-top:8px"></div>
@@ -303,15 +964,17 @@
     <div class="panel card">
       <h2>Clients — who's calling</h2>
       <table id="tbl-clients">
-        <thead><tr>
-          <th data-k="client">Client</th>
-          <th class="num" data-k="requests">Requests</th>
-          <th class="num">Share</th>
-          <th class="num">Conv depth</th>
-          <th class="num">Tools</th>
-          <th class="num">Output cap</th>
-          <th class="num">Temp</th>
-        </tr></thead>
+        <thead>
+          <tr>
+            <th data-k="client">Client</th>
+            <th class="num" data-k="requests">Requests</th>
+            <th class="num">Share</th>
+            <th class="num">Conv depth</th>
+            <th class="num">Tools</th>
+            <th class="num">Output cap</th>
+            <th class="num">Temp</th>
+          </tr>
+        </thead>
         <tbody></tbody>
       </table>
     </div>
@@ -320,9 +983,18 @@
   <!-- CAPACITY -->
   <div id="capacity" class="tab hidden">
     <div class="tiles" style="margin-bottom:14px">
-      <div class="panel tile"><div class="k">Key lanes</div><div class="v" id="c-lanes">–</div></div>
-      <div class="panel tile accent"><div class="k">Aggregate ceiling</div><div class="v" id="c-cap">–<small> rpm</small></div></div>
-      <div class="panel tile"><div class="k">Window</div><div class="v" id="c-win">–<small> s</small></div></div>
+      <div class="panel tile">
+        <div class="k">Key lanes</div>
+        <div class="v" id="c-lanes">–</div>
+      </div>
+      <div class="panel tile accent">
+        <div class="k">Aggregate ceiling</div>
+        <div class="v" id="c-cap">–<small> rpm</small></div>
+      </div>
+      <div class="panel tile">
+        <div class="k">Window</div>
+        <div class="v" id="c-win">–<small> s</small></div>
+      </div>
     </div>
     <div class="panel card">
       <h2>Traffic per provider lane</h2>
@@ -343,234 +1015,274 @@
   <!-- RELIABILITY -->
   <div id="reliability" class="tab hidden">
     <div class="tiles" style="margin-bottom:14px">
-      <div class="panel tile"><div class="k">Success rate</div><div class="v" id="r-succ">–</div></div>
-      <div class="panel tile"><div class="k">Errors</div><div class="v" id="r-err">0</div></div>
-      <div class="panel tile"><div class="k">In flight</div><div class="v" id="r-active">0</div></div>
-      <div class="panel tile"><div class="k">Queue wait</div><div class="v" id="r-qwait">0<small> ms avg</small></div></div>
+      <div class="panel tile">
+        <div class="k">Success rate</div>
+        <div class="v" id="r-succ">–</div>
+      </div>
+      <div class="panel tile">
+        <div class="k">Errors</div>
+        <div class="v" id="r-err">0</div>
+      </div>
+      <div class="panel tile">
+        <div class="k">In flight</div>
+        <div class="v" id="r-active">0</div>
+      </div>
+      <div class="panel tile">
+        <div class="k">Queue wait</div>
+        <div class="v" id="r-qwait">0<small> ms avg</small></div>
+      </div>
     </div>
     <div class="panel card">
       <h2>Outcomes — by status code</h2>
       <table id="tbl-status">
-        <thead><tr><th data-k="status">Status</th><th class="num" data-k="count">Count</th><th>Class</th></tr></thead>
+        <thead>
+          <tr>
+            <th data-k="status">Status</th>
+            <th class="num" data-k="count">Count</th>
+            <th>Class</th>
+          </tr>
+        </thead>
         <tbody></tbody>
       </table>
     </div>
   </div>
 
 
-    <div class="panel card" style="margin-top:8px">
-      <h2>What happened to requests — retries, benches, sheds, refusals</h2>
-      <div id="r-events"></div>
-      <div class="muted" style="font-size:11px;margin-top:6px">
-        These were only ever visible in the log. A retry absorbed is a client
-        error prevented; a rising bench count means a provider is pushing back.
-      </div>
+  <div class="panel card" style="margin-top:8px">
+    <h2>What happened to requests — retries, benches, sheds, refusals</h2>
+    <div id="r-events"></div>
+    <div class="muted" style="font-size:11px;margin-top:6px">
+      These were only ever visible in the log. A retry absorbed is a client
+      error prevented; a rising bench count means a provider is pushing back.
     </div>
-    <div class="panel card" style="margin-top:8px">
-      <h2>Streaming vs buffered</h2>
-      <div id="r-mix"></div>
+  </div>
+  <div class="panel card" style="margin-top:8px">
+    <h2>Streaming vs buffered</h2>
+    <div id="r-mix"></div>
+  </div>
+</div>
+
+<!-- SETTINGS -->
+<div id="settings" class="tab hidden">
+  <div id="cfg-note" class="panel alert hidden">
+    <div class="alert-head" id="cfg-note-head"></div>
+    <div class="alert-body" id="cfg-note-body"></div>
+  </div>
+
+  <div class="panel card">
+    <h2>Providers</h2>
+    <div id="cfg-providers"></div>
+    <form class="row" data-post="/api/settings/providers" data-action="add">
+      <input name="name" placeholder="name" size="10" required>
+      <input name="base_url" placeholder="https://host  (a trailing /v1 is trimmed)" size="34" required>
+      <input name="key" placeholder="first api key" size="22" required>
+      <select name="protocol" title="the wire protocol this upstream speaks">
+        <option value="openai">openai</option>
+        <option value="anthropic">anthropic</option>
+      </select>
+      <input name="rpm" type="number" value="40" min="1" max="10000" size="5" title="requests per minute">
+      <label style="width:100%">
+        <input name="no_v1" value="true" type="checkbox" switch>
+        Do not add &sol;v1&sol; prefix automatically (For services not recognising such paths, e.g. Google AI Studio)
+      </label>
+      <button type="submit">add provider</button>
+    </form>
+  </div>
+
+  <div class="panel card" style="margin-top:8px">
+    <h2>Provider keys</h2>
+    <div id="cfg-keys"></div>
+    <form class="row" data-post="/api/settings/provider-keys" data-action="add">
+      <input name="provider" placeholder="provider" size="10" required>
+      <input name="key" placeholder="api key" size="34" required>
+      <input name="rpm" type="number" value="40" min="1" max="10000" size="5">
+      <button type="submit">add key</button>
+    </form>
+  </div>
+
+  <div class="panel card" style="margin-top:8px">
+    <h2>Client keys — what your harness authenticates with</h2>
+    <div id="cfg-clients"></div>
+    <form class="row" data-post="/api/settings/clients" data-action="mint">
+      <input name="label" placeholder="label, e.g. laptop" size="20" required>
+      <button type="submit">mint key</button>
+    </form>
+  </div>
+
+  <div class="panel card" style="margin-top:8px">
+    <h2>Virtual models — one name, an ordered list of targets</h2>
+    <div id="cfg-aliases"></div>
+    <form class="row" data-post="/api/settings/aliases" data-action="upsert" data-targets="1">
+      <input name="name" placeholder="alias name" size="16" required>
+      <input name="targets" placeholder="provider:model, provider:model  (tried in order)" size="42" required>
+      <button type="submit">save alias</button>
+    </form>
+  </div>
+
+  <div class="panel card" style="margin-top:8px">
+    <h2>Operators</h2>
+    <div id="cfg-users"></div>
+    <form class="row" data-post="/api/settings/users" data-action="add">
+      <input name="username" placeholder="username" size="14" required>
+      <input name="password" type="password" placeholder="password (10+ chars)" size="22" required>
+      <label class="chk"><input name="admin" type="checkbox"> admin</label>
+      <button type="submit">add operator</button>
+    </form>
+  </div>
+
+  <div class="panel card" style="margin-top:8px">
+    <h2>Limits</h2>
+    <form class="row" data-post="/api/settings/limits" data-plain="1">
+      <label>max in-flight <input name="max_inflight" type="number" min="1" size="6" id="lim-inflight"></label>
+      <label>catalog ttl (s) <input name="models_ttl_secs" type="number" min="0" size="6" id="lim-ttl"></label>
+      <label>history (days) <input name="history_days" type="number" min="0" size="5" id="lim-hist"></label>
+      <button type="submit">save limits</button>
+    </form>
+  </div>
+
+  <div class="panel card" style="margin-top:8px">
+    <h2>IP Allowlist (allow_from) — empty allows all sources</h2>
+    <div style="padding: 4px 0 8px;">
+      <textarea id="cfg-allow-from" class="allow-ta" rows="2"
+        placeholder="127.0.0.1, 10.0.0.0/8 (comma or newline separated)"></textarea>
+    </div>
+    <div style="padding: 0 0 4px;">
+      <button type="button" class="rowbtn" id="btn-save-allow">save allowlist</button>
     </div>
   </div>
 
-  <!-- SETTINGS -->
-  <div id="settings" class="tab hidden">
-    <div id="cfg-note" class="panel alert hidden">
-      <div class="alert-head" id="cfg-note-head"></div>
-      <div class="alert-body" id="cfg-note-body"></div>
-    </div>
-
-    <div class="panel card">
-      <h2>Providers</h2>
-      <div id="cfg-providers"></div>
-      <form class="row" data-post="/api/settings/providers" data-action="add">
-        <input name="name" placeholder="name" size="10" required>
-        <input name="base_url" placeholder="https://host  (a trailing /v1 is trimmed)" size="34" required>
-        <input name="key" placeholder="first api key" size="22" required>
-        <select name="protocol" title="the wire protocol this upstream speaks">
-          <option value="openai">openai</option>
-          <option value="anthropic">anthropic</option>
-        </select>
-        <input name="rpm" type="number" value="40" min="1" max="10000" size="5" title="requests per minute">
-        <label style="width:100%">
-          <input name="no_v1" value="true" type="checkbox" switch>
-          Do not add &sol;v1&sol; prefix automatically (For services not recognising such paths, e.g. Google AI Studio)
-        </label>
-        <button type="submit">add provider</button>
-      </form>
-    </div>
-
-    <div class="panel card" style="margin-top:8px">
-      <h2>Provider keys</h2>
-      <div id="cfg-keys"></div>
-      <form class="row" data-post="/api/settings/provider-keys" data-action="add">
-        <input name="provider" placeholder="provider" size="10" required>
-        <input name="key" placeholder="api key" size="34" required>
-        <input name="rpm" type="number" value="40" min="1" max="10000" size="5">
-        <button type="submit">add key</button>
-      </form>
-    </div>
-
-    <div class="panel card" style="margin-top:8px">
-      <h2>Client keys — what your harness authenticates with</h2>
-      <div id="cfg-clients"></div>
-      <form class="row" data-post="/api/settings/clients" data-action="mint">
-        <input name="label" placeholder="label, e.g. laptop" size="20" required>
-        <button type="submit">mint key</button>
-      </form>
-    </div>
-
-    <div class="panel card" style="margin-top:8px">
-      <h2>Virtual models — one name, an ordered list of targets</h2>
-      <div id="cfg-aliases"></div>
-      <form class="row" data-post="/api/settings/aliases" data-action="upsert" data-targets="1">
-        <input name="name" placeholder="alias name" size="16" required>
-        <input name="targets" placeholder="provider:model, provider:model  (tried in order)" size="42" required>
-        <button type="submit">save alias</button>
-      </form>
-    </div>
-
-    <div class="panel card" style="margin-top:8px">
-      <h2>Operators</h2>
-      <div id="cfg-users"></div>
-      <form class="row" data-post="/api/settings/users" data-action="add">
-        <input name="username" placeholder="username" size="14" required>
-        <input name="password" type="password" placeholder="password (10+ chars)" size="22" required>
-        <label class="chk"><input name="admin" type="checkbox"> admin</label>
-        <button type="submit">add operator</button>
-      </form>
-    </div>
-
-    <div class="panel card" style="margin-top:8px">
-      <h2>Limits</h2>
-      <form class="row" data-post="/api/settings/limits" data-plain="1">
-        <label>max in-flight <input name="max_inflight" type="number" min="1" size="6" id="lim-inflight"></label>
-        <label>catalog ttl (s) <input name="models_ttl_secs" type="number" min="0" size="6" id="lim-ttl"></label>
-        <label>history (days) <input name="history_days" type="number" min="0" size="5" id="lim-hist"></label>
-        <button type="submit">save limits</button>
-      </form>
-    </div>
+  <div class="panel card" style="margin-top:8px">
+    <h2>Model rates ($/MTok) — pricing assumptions for Savings</h2>
+    <div id="cfg-rates"></div>
+    <form class="row" id="form-add-rate">
+      <input name="model" placeholder="model name" size="26" required>
+      <input name="input_per_mtok" type="number" step="0.01" min="0" placeholder="input $/MTok" size="12" required>
+      <input name="output_per_mtok" type="number" step="0.01" min="0" placeholder="output $/MTok" size="12" required>
+      <button type="submit">add / update rate</button>
+    </form>
   </div>
+</div>
 
-  <footer>llm-rate-limit-proxy · content-blind telemetry — counts &amp; sizes only, never prompts</footer>
+<footer>llm-rate-limit-proxy · content-blind telemetry — counts &amp; sizes only, never prompts</footer>
 </div>
 
 <script>
-(() => {
-  "use strict";
-  const $ = (id) => document.getElementById(id);
-  const nfmt = (n) => (n ?? 0).toLocaleString("en-US");
-  const pct = (n) => (n * 100).toFixed(n >= 0.9995 ? 0 : 1) + "%";
-  const classOf = (s) => { const c = +s; return c && c < 400 ? "ok" : "err"; };
+  (() => {
+    "use strict";
+    const $ = (id) => document.getElementById(id);
+    const nfmt = (n) => (n ?? 0).toLocaleString("en-US");
+    const pct = (n) => (n * 100).toFixed(n >= 0.9995 ? 0 : 1) + "%";
+    const classOf = (s) => { const c = +s; return c && c < 400 ? "ok" : "err"; };
 
-  let cfg = {}, stats = {}, hist = [], pressure = [], savings = {};
-  const sortState = {}; // per-table
+    let cfg = {}, stats = {}, hist = [], pressure = [], savings = {};
+    const sortState = {}; // per-table
 
-  async function getJSON(url) {
-    const r = await fetch(url, { credentials: "same-origin" });
-    if (r.status === 303 || r.status === 401) { location.href = "/login"; return null; }
-    if (!r.ok) throw new Error(url + " → " + r.status);
-    return r.json();
-  }
-
-  function fmtUptime(startedUnix) {
-    if (!startedUnix) return "–";
-    let s = Math.max(0, Math.floor(Date.now() / 1000) - startedUnix);
-    const d = Math.floor(s / 86400); s %= 86400;
-    const h = Math.floor(s / 3600); s %= 3600;
-    const m = Math.floor(s / 60);
-    if (d) return d + "d " + h + "h";
-    if (h) return h + "h " + m + "m";
-    return m + "m";
-  }
-
-  function renderStrip() {
-    $("s-lanes").textContent = cfg.lanes ?? "–";
-    $("s-cap").textContent = nfmt(cfg.capacity_rpm);
-    $("s-up").textContent = fmtUptime(cfg.started);
-    $("s-ver").textContent = cfg.version ? "v" + cfg.version : "–";
-  }
-
-  function successRate() {
-    let ok = 0, total = 0;
-    for (const s of stats.statuses || []) { total += s.count; if (classOf(s.status) === "ok") ok += s.count; }
-    return total ? ok / total : 1;
-  }
-  function errorCount() {
-    let e = 0;
-    for (const s of stats.statuses || []) if (classOf(s.status) === "err") e += s.count;
-    return e;
-  }
-  function totalTokens() {
-    let t = 0;
-    for (const m of stats.models || []) t += (m.prompt_tokens || 0) + (m.completion_tokens || 0);
-    return t;
-  }
-  function rpm() {
-    // Derive from the last two history snapshots.
-    if (hist.length < 2) return 0;
-    const a = hist[hist.length - 2], b = hist[hist.length - 1];
-    const dt = Math.max(1, b.t - a.t);
-    return Math.max(0, Math.round(((b.total - a.total) / dt) * 60));
-  }
-
-  function renderOverview() {
-    $("t-req").textContent = nfmt(stats.total);
-    const sr = successRate();
-    $("t-succ").textContent = pct(sr);
-    $("t-succ-bar").style.width = (sr * 100).toFixed(1) + "%";
-    $("t-succ-bar").style.background = sr >= 0.999 ? "var(--ok)" : sr >= 0.95 ? "var(--warn)" : "var(--err)";
-    $("t-rpm").innerHTML = nfmt(rpm()) + "<small> req/min</small>";
-    $("t-tok").textContent = nfmt(totalTokens());
-
-    const top = [...(stats.models || [])].sort((a, b) => b.requests - a.requests).slice(0, 6);
-    $("top-models").innerHTML = top.length
-      ? top.map((m) => `<tr><td class="name">${esc(m.model)}</td><td class="num">${nfmt(m.requests)}</td></tr>`).join("")
-      : `<tr><td class="empty">No traffic yet — point a harness at /v1</td></tr>`;
-
-    drawChart();
-  }
-
-  function drawChart() {
-    const svg = $("chart"), W = 720, H = 180, pad = 6;
-    const pts = hist.map((s) => s.total);
-    if (pts.length < 2) {
-      svg.innerHTML = `<text x="12" y="26" fill="#6a7a91" font-size="12" font-family="var(--mono)">awaiting snapshots (every 5 min)…</text>`;
-      $("chart-note").textContent = "";
-      return;
+    async function getJSON(url) {
+      const r = await fetch(url, { credentials: "same-origin" });
+      if (r.status === 303 || r.status === 401) { location.href = "/login"; return null; }
+      if (!r.ok) throw new Error(url + " → " + r.status);
+      return r.json();
     }
-    const min = Math.min(...pts), max = Math.max(...pts), span = Math.max(1, max - min);
-    const dx = (W - pad * 2) / (pts.length - 1);
-    const y = (v) => H - pad - ((v - min) / span) * (H - pad * 2);
-    let d = "", area = `M${pad},${H - pad} `;
-    pts.forEach((v, i) => { const X = pad + i * dx, Y = y(v); d += (i ? "L" : "M") + X.toFixed(1) + "," + Y.toFixed(1) + " "; area += "L" + X.toFixed(1) + "," + Y.toFixed(1) + " "; });
-    area += `L${(pad + (pts.length - 1) * dx).toFixed(1)},${H - pad} Z`;
-    svg.innerHTML = `<path class="fillarea" d="${area}"/><path class="spark" d="${d}"/>`;
-    $("chart-note").textContent = `${pts.length} snapshots · ${nfmt(min)}–${nfmt(max)} cumulative requests`;
-  }
 
-  function sortRows(rows, key, tid) {
-    const st = sortState[tid] || { key, dir: -1 };
-    if (st.key === key) st.dir = -st.dir; else { st.key = key; st.dir = typeof rows[0]?.[key] === "number" ? -1 : 1; }
-    sortState[tid] = st;
-    return [...rows].sort((a, b) => {
-      const x = a[key], y = b[key];
-      return (typeof x === "number" ? x - y : String(x).localeCompare(String(y))) * st.dir;
-    });
-  }
+    function fmtUptime(startedUnix) {
+      if (!startedUnix) return "–";
+      let s = Math.max(0, Math.floor(Date.now() / 1000) - startedUnix);
+      const d = Math.floor(s / 86400); s %= 86400;
+      const h = Math.floor(s / 3600); s %= 3600;
+      const m = Math.floor(s / 60);
+      if (d) return d + "d " + h + "h";
+      if (h) return h + "h " + m + "m";
+      return m + "m";
+    }
 
-  function bindSort(tid, rowsFn) {
-    const t = $(tid);
-    t.querySelectorAll("th[data-k]").forEach((th) => th.onclick = () => renderTable(tid, sortRows(rowsFn(), th.dataset.k, tid)));
-  }
+    function renderStrip() {
+      $("s-lanes").textContent = cfg.lanes ?? "–";
+      $("s-cap").textContent = nfmt(cfg.capacity_rpm);
+      $("s-up").textContent = fmtUptime(cfg.started);
+      $("s-ver").textContent = cfg.version ? "v" + cfg.version : "–";
+    }
 
-  // A latency reads better as "1.4 s" than as "1402 ms" past a second.
-  const ms = (v) => !v ? "<span class=muted>–</span>"
-    : v >= 1000 ? (v / 1000).toFixed(1) + " s" : nfmt(v) + " ms";
+    function successRate() {
+      let ok = 0, total = 0;
+      for (const s of stats.statuses || []) { total += s.count; if (classOf(s.status) === "ok") ok += s.count; }
+      return total ? ok / total : 1;
+    }
+    function errorCount() {
+      let e = 0;
+      for (const s of stats.statuses || []) if (classOf(s.status) === "err") e += s.count;
+      return e;
+    }
+    function totalTokens() {
+      let t = 0;
+      for (const m of stats.models || []) t += (m.prompt_tokens || 0) + (m.completion_tokens || 0);
+      return t;
+    }
+    function rpm() {
+      // Derive from the last two history snapshots.
+      if (hist.length < 2) return 0;
+      const a = hist[hist.length - 2], b = hist[hist.length - 1];
+      const dt = Math.max(1, b.t - a.t);
+      return Math.max(0, Math.round(((b.total - a.total) / dt) * 60));
+    }
 
-  function renderTable(tid, rows) {
-    const body = $(tid).querySelector("tbody");
-    if (tid === "tbl-models") {
-      body.innerHTML = rows.length ? rows.map((m) => `<tr>
+    function renderOverview() {
+      $("t-req").textContent = nfmt(stats.total);
+      const sr = successRate();
+      $("t-succ").textContent = pct(sr);
+      $("t-succ-bar").style.width = (sr * 100).toFixed(1) + "%";
+      $("t-succ-bar").style.background = sr >= 0.999 ? "var(--ok)" : sr >= 0.95 ? "var(--warn)" : "var(--err)";
+      $("t-rpm").innerHTML = nfmt(rpm()) + "<small> req/min</small>";
+      $("t-tok").textContent = nfmt(totalTokens());
+
+      const top = [...(stats.models || [])].sort((a, b) => b.requests - a.requests).slice(0, 6);
+      $("top-models").innerHTML = top.length
+        ? top.map((m) => `<tr><td class="name">${esc(m.model)}</td><td class="num">${nfmt(m.requests)}</td></tr>`).join("")
+        : `<tr><td class="empty">No traffic yet — point a harness at /v1</td></tr>`;
+
+      drawChart();
+    }
+
+    function drawChart() {
+      const svg = $("chart"), W = 720, H = 180, pad = 6;
+      const pts = hist.map((s) => s.total);
+      if (pts.length < 2) {
+        svg.innerHTML = `<text x="12" y="26" fill="#6a7a91" font-size="12" font-family="var(--mono)">awaiting snapshots (every 5 min)…</text>`;
+        $("chart-note").textContent = "";
+        return;
+      }
+      const min = Math.min(...pts), max = Math.max(...pts), span = Math.max(1, max - min);
+      const dx = (W - pad * 2) / (pts.length - 1);
+      const y = (v) => H - pad - ((v - min) / span) * (H - pad * 2);
+      let d = "", area = `M${pad},${H - pad} `;
+      pts.forEach((v, i) => { const X = pad + i * dx, Y = y(v); d += (i ? "L" : "M") + X.toFixed(1) + "," + Y.toFixed(1) + " "; area += "L" + X.toFixed(1) + "," + Y.toFixed(1) + " "; });
+      area += `L${(pad + (pts.length - 1) * dx).toFixed(1)},${H - pad} Z`;
+      svg.innerHTML = `<path class="fillarea" d="${area}"/><path class="spark" d="${d}"/>`;
+      $("chart-note").textContent = `${pts.length} snapshots · ${nfmt(min)}–${nfmt(max)} cumulative requests`;
+    }
+
+    function sortRows(rows, key, tid) {
+      const st = sortState[tid] || { key, dir: -1 };
+      if (st.key === key) st.dir = -st.dir; else { st.key = key; st.dir = typeof rows[0]?.[key] === "number" ? -1 : 1; }
+      sortState[tid] = st;
+      return [...rows].sort((a, b) => {
+        const x = a[key], y = b[key];
+        return (typeof x === "number" ? x - y : String(x).localeCompare(String(y))) * st.dir;
+      });
+    }
+
+    function bindSort(tid, rowsFn) {
+      const t = $(tid);
+      t.querySelectorAll("th[data-k]").forEach((th) => th.onclick = () => renderTable(tid, sortRows(rowsFn(), th.dataset.k, tid)));
+    }
+
+    // A latency reads better as "1.4 s" than as "1402 ms" past a second.
+    const ms = (v) => !v ? "<span class=muted>–</span>"
+      : v >= 1000 ? (v / 1000).toFixed(1) + " s" : nfmt(v) + " ms";
+
+    function renderTable(tid, rows) {
+      const body = $(tid).querySelector("tbody");
+      if (tid === "tbl-models") {
+        body.innerHTML = rows.length ? rows.map((m) => `<tr>
         <td class="name">${esc(m.model)}</td>
         <td class="num">${nfmt(m.requests)}</td>
         <td class="num">${ms(m.avg_ttft_ms)}</td>
@@ -581,13 +1293,13 @@
         <td class="num">${m.tool_calls ? nfmt(m.tool_calls) : "<span class=muted>0</span>"}</td>
         <td class="num">${nfmt(m.prompt_tokens)}</td>
         <td class="num">${nfmt(m.completion_tokens)}</td></tr>`).join("")
-        : emptyRow(10);
-    } else if (tid === "tbl-clients") {
-      const total = rows.reduce((s, r) => s + r.requests, 0) || 1;
-      const shapeOf = (name) => (stats.shape || []).find((x) => x.client === name) || {};
-      body.innerHTML = rows.length ? rows.map((c) => {
-        const sh = shapeOf(c.client);
-        return `<tr>
+          : emptyRow(10);
+      } else if (tid === "tbl-clients") {
+        const total = rows.reduce((s, r) => s + r.requests, 0) || 1;
+        const shapeOf = (name) => (stats.shape || []).find((x) => x.client === name) || {};
+        body.innerHTML = rows.length ? rows.map((c) => {
+          const sh = shapeOf(c.client);
+          return `<tr>
         <td class="name">${esc(c.client)}</td>
         <td class="num">${nfmt(c.requests)}</td>
         <td class="num muted">${pct(c.requests / total)}</td>
@@ -595,264 +1307,417 @@
         <td class="num">${sh.avg_tools ?? "<span class=muted>–</span>"}</td>
         <td class="num">${sh.avg_max_tokens ? nfmt(sh.avg_max_tokens) : "<span class=muted>–</span>"}</td>
         <td class="num">${sh.avg_temperature_x100 != null ? (sh.avg_temperature_x100 / 100).toFixed(2) : "<span class=muted>–</span>"}</td></tr>`;
-      }).join("") : emptyRow(7);
-    } else if (tid === "tbl-status") {
-      body.innerHTML = rows.length ? rows.map((s) => `<tr>
+        }).join("") : emptyRow(7);
+      } else if (tid === "tbl-status") {
+        body.innerHTML = rows.length ? rows.map((s) => `<tr>
         <td class="name">${esc(s.status)}</td>
         <td class="num">${nfmt(s.count)}</td>
         <td><span class="chip ${classOf(s.status)}">${classOf(s.status) === "ok" ? "success" : "error"}</span></td></tr>`).join("")
-        : emptyRow(3);
+          : emptyRow(3);
+      }
     }
-  }
-  const emptyRow = (n) => `<tr><td class="empty" colspan="${n}">No data yet</td></tr>`;
-  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+    const emptyRow = (n) => `<tr><td class="empty" colspan="${n}">No data yet</td></tr>`;
+    const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
-  function renderModels() { renderTable("tbl-models", sortState["tbl-models"] ? sortRows(stats.models || [], sortState["tbl-models"].key, "tbl-models") : [...(stats.models || [])].sort((a, b) => b.requests - a.requests)); }
-  function renderClients() { renderTable("tbl-clients", [...(stats.clients || [])].sort((a, b) => b.requests - a.requests)); }
-  function renderReliability() {
-    $("r-succ").textContent = pct(successRate());
-    $("r-err").textContent = nfmt(errorCount());
-    $("r-active").textContent = nfmt(stats.active || 0);
-    const q = stats.queue_wait || {};
-    const qavg = q.count ? Math.round(q.sum / q.count) : 0;
-    $("r-qwait").innerHTML = nfmt(qavg) + "<small> ms avg</small>" +
-      (q.max ? ` <span class="muted">max ${nfmt(q.max)}</span>` : "");
-    renderTable("tbl-status", [...(stats.statuses || [])].sort((a, b) => b.count - a.count));
+    function renderModels() { renderTable("tbl-models", sortState["tbl-models"] ? sortRows(stats.models || [], sortState["tbl-models"].key, "tbl-models") : [...(stats.models || [])].sort((a, b) => b.requests - a.requests)); }
+    function renderClients() { renderTable("tbl-clients", [...(stats.clients || [])].sort((a, b) => b.requests - a.requests)); }
+    function renderReliability() {
+      $("r-succ").textContent = pct(successRate());
+      $("r-err").textContent = nfmt(errorCount());
+      $("r-active").textContent = nfmt(stats.active || 0);
+      const q = stats.queue_wait || {};
+      const qavg = q.count ? Math.round(q.sum / q.count) : 0;
+      $("r-qwait").innerHTML = nfmt(qavg) + "<small> ms avg</small>" +
+        (q.max ? ` <span class="muted">max ${nfmt(q.max)}</span>` : "");
+      renderTable("tbl-status", [...(stats.statuses || [])].sort((a, b) => b.count - a.count));
 
-    const evs = [...(stats.events || [])].sort((a, b) => b.count - a.count);
-    const worst = Math.max(1, ...evs.map((e) => e.count));
-    $("r-events").innerHTML = evs.length ? evs.map((e) => `<div class="lane">
+      const evs = [...(stats.events || [])].sort((a, b) => b.count - a.count);
+      const worst = Math.max(1, ...evs.map((e) => e.count));
+      $("r-events").innerHTML = evs.length ? evs.map((e) => `<div class="lane">
         <span class="lbl">${esc(e.kind)}</span><span class="val">${nfmt(e.count)}</span>
         <div class="meter"><i style="width:${(e.count / worst * 100).toFixed(1)}%"></i></div>
       </div>`).join("") : `<div class="empty">nothing has gone wrong yet</div>`;
 
-    const st = stats.streamed || 0, bf = stats.buffered || 0, tot = st + bf || 1;
-    $("r-mix").innerHTML = `<div class="lane">
+      const st = stats.streamed || 0, bf = stats.buffered || 0, tot = st + bf || 1;
+      $("r-mix").innerHTML = `<div class="lane">
         <span class="lbl">streaming</span><span class="val">${nfmt(st)} · ${pct(st / tot)}</span>
         <div class="meter"><i style="width:${(st / tot * 100).toFixed(1)}%"></i></div>
       </div><div class="lane">
         <span class="lbl">buffered</span><span class="val">${nfmt(bf)} · ${pct(bf / tot)}</span>
         <div class="meter"><i style="width:${(bf / tot * 100).toFixed(1)}%"></i></div>
       </div>`;
-  }
-  function renderCapacity() {
-    $("c-lanes").textContent = cfg.lanes ?? "–";
-    $("c-cap").innerHTML = nfmt(cfg.capacity_rpm) + "<small> rpm</small>";
-    $("c-win").innerHTML = (cfg.provider_window_secs ?? "–") + "<small> s</small>";
-    const lanes = [...(stats.lanes || [])].sort((a, b) => b.requests - a.requests);
-    const max = Math.max(1, ...lanes.map((l) => l.requests));
-    $("lanes").innerHTML = lanes.length ? lanes.map((l) => `<div class="lane">
+    }
+    function renderCapacity() {
+      $("c-lanes").textContent = cfg.lanes ?? "–";
+      $("c-cap").innerHTML = nfmt(cfg.capacity_rpm) + "<small> rpm</small>";
+      $("c-win").innerHTML = (cfg.provider_window_secs ?? "–") + "<small> s</small>";
+      const lanes = [...(stats.lanes || [])].sort((a, b) => b.requests - a.requests);
+      const max = Math.max(1, ...lanes.map((l) => l.requests));
+      $("lanes").innerHTML = lanes.length ? lanes.map((l) => `<div class="lane">
       <span class="lbl">${esc(l.provider)}</span><span class="val">${nfmt(l.requests)} req</span>
       <div class="meter"><i style="width:${(l.requests / max * 100).toFixed(1)}%"></i></div></div>`).join("")
-      : `<div class="empty">No lane traffic yet</div>`;
-    $("lanes-note").textContent = cfg.rpms ? "per-key ceilings: " + cfg.rpms.join(" / ") + " rpm" : "";
-    renderPressure();
-  }
-
-  function renderPressure() {
-    const held = pressure.length;
-    $("s-pressure-wrap").classList.toggle("hidden", !held);
-    $("pressure-banner").classList.toggle("hidden", !held);
-    if (held) {
-      $("s-pressure").textContent = held + (held === 1 ? " model" : " models");
-      $("pressure-banner-text").textContent =
-        pressure.map((p) => `${p.model} is capped at ${p.limit} concurrent (${p.inflight} running)`).join(" · ")
-        + " — rate capacity below will read low while these wait.";
+        : `<div class="empty">No lane traffic yet</div>`;
+      $("lanes-note").textContent = cfg.rpms ? "per-key ceilings: " + cfg.rpms.join(" / ") + " rpm" : "";
+      renderPressure();
     }
-    $("pressure").innerHTML = held
-      ? pressure.map((p) => `<div class="lane">
+
+    function renderPressure() {
+      const held = pressure.length;
+      $("s-pressure-wrap").classList.toggle("hidden", !held);
+      $("pressure-banner").classList.toggle("hidden", !held);
+      if (held) {
+        $("s-pressure").textContent = held + (held === 1 ? " model" : " models");
+        $("pressure-banner-text").textContent =
+          pressure.map((p) => `${p.model} is capped at ${p.limit} concurrent (${p.inflight} running)`).join(" · ")
+          + " — rate capacity below will read low while these wait.";
+      }
+      $("pressure").innerHTML = held
+        ? pressure.map((p) => `<div class="lane">
           <span class="lbl">${esc(p.model)}</span>
           <span class="val">${nfmt(p.inflight)} / ${nfmt(p.limit)} concurrent</span>
           <div class="meter"><i style="width:${Math.min(100, p.inflight / Math.max(1, p.limit) * 100).toFixed(1)}%"></i></div>
         </div>`).join("")
-      : `<div class="empty">No model is being held back</div>`;
-  }
-
-
-  // --- settings ------------------------------------------------------------
-
-  let cfg2 = null;   // /api/settings
-
-  function note(kind, head, body) {
-    const el = $("cfg-note");
-    el.classList.remove("hidden");
-    el.style.borderColor = kind === "err" ? "var(--err)" : "var(--accent-d)";
-    $("cfg-note-head").textContent = (kind === "err" ? "[ !! ] " : "[ ok ] ") + head;
-    $("cfg-note-head").style.color = kind === "err" ? "var(--err)" : "var(--accent)";
-    $("cfg-note-body").innerHTML = body || "";
-  }
-
-  async function settingsPost(path, payload) {
-    const r = await fetch(path, {
-      method: "POST", credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    let d = null;
-    try { d = await r.json(); } catch (_) { /* empty body */ }
-    if (!r.ok) {
-      note("err", d?.error?.message || `request failed (${r.status})`, "");
-      return null;
+        : `<div class="empty">No model is being held back</div>`;
     }
-    return d ?? {};
-  }
 
-  async function loadSettings() {
-    const r = await fetch("/api/settings", { credentials: "same-origin" });
-    if (!r.ok) return;
-    cfg2 = await r.json();
-    renderSettings();
-  }
 
-  function actionBtn(label, danger, fn) {
-    const b = document.createElement("button");
-    b.className = "rowbtn" + (danger ? " danger" : "");
-    b.textContent = label;
-    b.onclick = fn;
-    return b;
-  }
+    // --- settings ------------------------------------------------------------
 
-  function table(rows, cols) {
-    const t = document.createElement("table");
-    const head = document.createElement("thead");
-    head.innerHTML = "<tr>" + cols.map((c) => `<th>${esc(c)}</th>`).join("") + "</tr>";
-    t.appendChild(head);
-    const body = document.createElement("tbody");
-    for (const cells of rows) {
-      const tr = document.createElement("tr");
-      for (const cell of cells) {
-        const td = document.createElement("td");
-        if (cell instanceof Node) td.appendChild(cell);
-        else td.textContent = cell;
-        tr.appendChild(td);
+    let cfg2 = null;   // /api/settings
+
+    function note(kind, head, body) {
+      const el = $("cfg-note");
+      el.classList.remove("hidden");
+      el.style.borderColor = kind === "err" ? "var(--err)" : "var(--accent-d)";
+      $("cfg-note-head").textContent = (kind === "err" ? "[ !! ] " : "[ ok ] ") + head;
+      $("cfg-note-head").style.color = kind === "err" ? "var(--err)" : "var(--accent)";
+      $("cfg-note-body").innerHTML = body || "";
+    }
+
+    async function settingsPost(path, payload) {
+      const r = await fetch(path, {
+        method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      let d = null;
+      try { d = await r.json(); } catch (_) { /* empty body */ }
+      if (!r.ok) {
+        note("err", d?.error?.message || `request failed (${r.status})`, "");
+        return null;
       }
-      body.appendChild(tr);
+      return d ?? {};
     }
-    t.appendChild(body);
-    return t;
-  }
 
-  function fill(id, node, emptyMsg) {
-    const host = $(id);
-    host.innerHTML = "";
-    if (!node) { host.innerHTML = `<div class="empty">${esc(emptyMsg)}</div>`; return; }
-    host.appendChild(node);
-  }
-
-  async function act(path, payload, okMsg) {
-    const d = await settingsPost(path, payload);
-    if (!d) return;
-    // A minted secret is returned exactly once; show it until the operator
-    // navigates away rather than burying it in a toast that vanishes.
-    if (d.key) note("ok", "client key minted — copy it now, it is not stored",
-                    `<span class="secret">${esc(d.key)}</span>`);
-    else note("ok", okMsg, "");
-    await loadSettings();
-    await refresh();
-  }
-
-  function renderSettings() {
-    if (!cfg2) return;
-
-    const provs = cfg2.providers || [];
-    fill("cfg-providers", provs.length ? table(provs.map((p) => [
-      p.name, p.base_url, p.protocol || "openai",
-      `${p.keys.length} key${p.keys.length === 1 ? "" : "s"}`,
-      `/v1 ${!p.no_v1 ? "" : "not "}included.`,
-      actionBtn("remove", true, () => act("/api/settings/providers",
-        { action: "remove", name: p.name }, `provider ${p.name} removed`)),
-    ]), ["provider", "base url", "protocol", "keys", `\/v1\/`, ""]) : null, "no providers configured");
-
-    const keyRows = [];
-    for (const p of provs) {
-      p.keys.forEach((k, i) => keyRows.push([
-        p.name, "…" + k.last4, String(k.rpm), k.enabled ? "enabled" : "disabled",
-        actionBtn(k.enabled ? "disable" : "enable", k.enabled, () =>
-          act("/api/settings/provider-keys",
-              { action: "update", provider: p.name, index: i, enabled: !k.enabled },
-              `key …${k.last4} ${k.enabled ? "disabled" : "enabled"}`)),
-        actionBtn("remove", true, () =>
-          act("/api/settings/provider-keys", { action: "remove", provider: p.name, index: i },
-              `key …${k.last4} removed`)),
-      ]));
+    async function loadSettings() {
+      const r = await fetch("/api/settings", { credentials: "same-origin" });
+      if (!r.ok) return;
+      cfg2 = await r.json();
+      renderSettings();
     }
-    fill("cfg-keys", keyRows.length ? table(keyRows,
-      ["provider", "key", "rpm", "state", "", ""]) : null, "no provider keys");
 
-    const cls = cfg2.clients || [];
-    fill("cfg-clients", cls.length ? table(cls.map((c) => [
-      c.label, "…" + c.last4, c.owner || "—",
-      actionBtn("revoke", true, () => act("/api/settings/clients",
-        { action: "revoke", last4: c.last4 }, `client key …${c.last4} revoked`)),
-    ]), ["label", "key", "owner", ""]) : null, "no client keys — your harness needs one");
+    function actionBtn(label, danger, fn) {
+      const b = document.createElement("button");
+      b.className = "rowbtn" + (danger ? " danger" : "");
+      b.textContent = label;
+      b.onclick = fn;
+      return b;
+    }
 
-    const als = cfg2.aliases || [];
-    fill("cfg-aliases", als.length ? table(als.map((a) => [
-      a.name, a.targets.map((t) => `${t.provider}:${t.model}`).join("  →  "),
-      actionBtn("remove", true, () => act("/api/settings/aliases",
-        { action: "remove", name: a.name }, `alias ${a.name} removed`)),
-    ]), ["name", "targets, tried in order", ""]) : null, "no virtual models defined");
+    function table(rows, cols) {
+      const t = document.createElement("table");
+      const head = document.createElement("thead");
+      head.innerHTML = "<tr>" + cols.map((c) => `<th>${esc(c)}</th>`).join("") + "</tr>";
+      t.appendChild(head);
+      const body = document.createElement("tbody");
+      for (const cells of rows) {
+        const tr = document.createElement("tr");
+        for (const cell of cells) {
+          const td = document.createElement("td");
+          if (cell instanceof Node) td.appendChild(cell);
+          else td.textContent = cell;
+          tr.appendChild(td);
+        }
+        body.appendChild(tr);
+      }
+      t.appendChild(body);
+      return t;
+    }
 
-    const us = cfg2.users || [];
-    fill("cfg-users", us.length ? table(us.map((u) => [
-      u.username, u.role,
-      u.role === "superuser" ? "" : actionBtn("remove", true, () =>
-        act("/api/settings/users", { action: "remove", username: u.username },
+    function fill(id, node, emptyMsg) {
+      const host = $(id);
+      host.innerHTML = "";
+      if (!node) { host.innerHTML = `<div class="empty">${esc(emptyMsg)}</div>`; return; }
+      host.appendChild(node);
+    }
+
+    async function act(path, payload, okMsg) {
+      const d = await settingsPost(path, payload);
+      if (!d) return;
+      // A minted secret is returned exactly once; show it until the operator
+      // navigates away rather than burying it in a toast that vanishes.
+      if (d.key) note("ok", "client key minted — copy it now, it is not stored",
+        `<span class="secret">${esc(d.key)}</span>`);
+      else note("ok", okMsg, "");
+      await loadSettings();
+      await refresh();
+    }
+
+    function renderSettings() {
+      if (!cfg2) return;
+
+      const provs = cfg2.providers || [];
+      fill("cfg-providers", provs.length ? table(provs.map((p) => [
+        p.name, p.base_url, p.protocol || "openai",
+        `${p.keys.length} key${p.keys.length === 1 ? "" : "s"}`,
+        `/v1 ${!p.no_v1 ? "" : "not "}included.`,
+        actionBtn("remove", true, () => act("/api/settings/providers",
+          { action: "remove", name: p.name }, `provider ${p.name} removed`)),
+      ]), ["provider", "base url", "protocol", "keys", `\/v1\/`, ""]) : null, "no providers configured");
+
+      const keyRows = [];
+      for (const p of provs) {
+        p.keys.forEach((k, i) => {
+          const rpmWrap = document.createElement("span");
+          rpmWrap.className = "inline-edit";
+          const rpmInp = document.createElement("input");
+          rpmInp.type = "number";
+          rpmInp.min = "1";
+          rpmInp.max = "10000";
+          rpmInp.className = "inline-num";
+          rpmInp.value = String(k.rpm);
+          const rpmBtn = actionBtn("save", false, () =>
+            act("/api/settings/provider-keys",
+              { action: "update", provider: p.name, index: i, rpm: Number(rpmInp.value) },
+              `key …${k.last4} rpm updated to ${rpmInp.value}`));
+          rpmInp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); rpmBtn.click(); } });
+          rpmWrap.appendChild(rpmInp);
+          rpmWrap.appendChild(rpmBtn);
+
+          const stateLbl = document.createElement("label");
+          stateLbl.className = "inline-toggle";
+          const stateChk = document.createElement("input");
+          stateChk.type = "checkbox";
+          stateChk.checked = !!k.enabled;
+          const stateTxt = document.createElement("span");
+          stateTxt.textContent = k.enabled ? "enabled" : "disabled";
+          stateChk.addEventListener("change", () =>
+            act("/api/settings/provider-keys",
+              { action: "update", provider: p.name, index: i, enabled: stateChk.checked },
+              `key …${k.last4} ${stateChk.checked ? "enabled" : "disabled"}`));
+          stateLbl.appendChild(stateChk);
+          stateLbl.appendChild(stateTxt);
+
+          keyRows.push([
+            p.name, "…" + k.last4, rpmWrap, stateLbl,
+            actionBtn("remove", true, () =>
+              act("/api/settings/provider-keys", { action: "remove", provider: p.name, index: i },
+                `key …${k.last4} removed`)),
+          ]);
+        });
+      }
+      fill("cfg-keys", keyRows.length ? table(keyRows,
+        ["provider", "key", "rpm", "state", ""]) : null, "no provider keys");
+
+      const cls = cfg2.clients || [];
+      fill("cfg-clients", cls.length ? table(cls.map((c) => [
+        c.label, "…" + c.last4, c.owner || "—",
+        actionBtn("revoke", true, () => act("/api/settings/clients",
+          { action: "revoke", last4: c.last4 }, `client key …${c.last4} revoked`)),
+      ]), ["label", "key", "owner", ""]) : null, "no client keys — your harness needs one");
+
+      const als = cfg2.aliases || [];
+      fill("cfg-aliases", als.length ? table(als.map((a) => {
+        const listEl = document.createElement("div");
+        listEl.className = "target-list";
+        let dragIdx = null;
+
+        a.targets.forEach((t, idx) => {
+          const chip = document.createElement("span");
+          chip.className = "target-chip";
+          chip.draggable = true;
+          chip.innerHTML = `<span class="grip">⋮⋮</span><span>${esc(t.provider)}:${esc(t.model)}</span>`;
+          if (a.targets.length > 1) {
+            const del = document.createElement("button");
+            del.type = "button";
+            del.className = "del-t";
+            del.title = "remove target";
+            del.textContent = "×";
+            del.onclick = () => {
+              const next = a.targets.filter((_, j) => j !== idx);
+              act("/api/settings/aliases", { action: "upsert", name: a.name, targets: next },
+                `removed ${t.provider}:${t.model} from ${a.name}`);
+            };
+            chip.appendChild(del);
+          }
+          chip.addEventListener("dragstart", (e) => {
+            dragIdx = idx;
+            chip.classList.add("dragging");
+            e.dataTransfer.effectAllowed = "move";
+          });
+          chip.addEventListener("dragend", () => {
+            chip.classList.remove("dragging");
+            listEl.querySelectorAll(".drag-over").forEach((x) => x.classList.remove("drag-over"));
+          });
+          chip.addEventListener("dragover", (e) => {
+            e.preventDefault();
+            if (dragIdx !== null && dragIdx !== idx) chip.classList.add("drag-over");
+          });
+          chip.addEventListener("dragleave", () => chip.classList.remove("drag-over"));
+          chip.addEventListener("drop", (e) => {
+            e.preventDefault();
+            chip.classList.remove("drag-over");
+            if (dragIdx === null || dragIdx === idx) return;
+            const next = [...a.targets];
+            const [moved] = next.splice(dragIdx, 1);
+            next.splice(idx, 0, moved);
+            dragIdx = null;
+            act("/api/settings/aliases", { action: "upsert", name: a.name, targets: next },
+              `reordered targets for ${a.name}`);
+          });
+          listEl.appendChild(chip);
+        });
+
+        const addWrap = document.createElement("span");
+        addWrap.className = "inline-edit";
+        const addInp = document.createElement("input");
+        addInp.placeholder = "provider:model";
+        addInp.size = 18;
+        addInp.className = "inline-num";
+        addInp.style.width = "140px";
+        const addBtn = actionBtn("+", false, () => {
+          const raw = addInp.value.trim();
+          const [prov, ...rest] = raw.split(":");
+          const mod = rest.join(":").trim();
+          if (!prov || !mod) return note("err", "enter target as provider:model", "");
+          const next = [...a.targets, { provider: prov.trim(), model: mod }];
+          act("/api/settings/aliases", { action: "upsert", name: a.name, targets: next },
+            `added ${prov.trim()}:${mod} to ${a.name}`);
+        });
+        addInp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addBtn.click(); } });
+        addWrap.appendChild(addInp);
+        addWrap.appendChild(addBtn);
+        listEl.appendChild(addWrap);
+
+        return [
+          a.name,
+          listEl,
+          actionBtn("remove", true, () => act("/api/settings/aliases",
+            { action: "remove", name: a.name }, `alias ${a.name} removed`)),
+        ];
+      }), ["name", "targets (drag to reorder)", ""]) : null, "no virtual models defined");
+
+      const us = cfg2.users || [];
+      fill("cfg-users", us.length ? table(us.map((u) => [
+        u.username, u.role,
+        u.role === "superuser" ? "" : actionBtn("remove", true, () =>
+          act("/api/settings/users", { action: "remove", username: u.username },
             `operator ${u.username} removed`)),
-    ]), ["username", "role", ""]) : null, "only you (a plain user sees no list)");
+      ]), ["username", "role", ""]) : null, "only you (a plain user sees no list)");
 
-    const st = cfg2.settings || {};
-    if ($("lim-inflight").value === "") $("lim-inflight").value = st.max_inflight ?? "";
-    if ($("lim-ttl").value === "") $("lim-ttl").value = st.models_ttl_secs ?? "";
-    if ($("lim-hist").value === "") $("lim-hist").value = st.history_days ?? "";
-  }
+      const st = cfg2.settings || {};
+      if ($("lim-inflight").value === "") $("lim-inflight").value = st.max_inflight ?? "";
+      if ($("lim-ttl").value === "") $("lim-ttl").value = st.models_ttl_secs ?? "";
+      if ($("lim-hist").value === "") $("lim-hist").value = st.history_days ?? "";
+      $("cfg-allow-from").value = (st.allow_from || []).join(", ");
 
-  // One submit handler for every settings form: the shape is declared on the
-  // element, so adding a form needs no new JavaScript.
-  document.querySelectorAll("form.row").forEach((f) => {
-    f.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const data = Object.fromEntries(new FormData(f).entries());
-      const payload = {};
-      for (const [k, v] of Object.entries(data)) {
-        if (v === "") continue;
-        payload[k] = /^[0-9]+$/.test(v) && k !== "key" && k !== "label" ? Number(v) : v;
-      }
-      if (f.dataset.action) payload.action = f.dataset.action;
-      if (f.querySelector("[name=admin]")) payload.admin = f.querySelector("[name=admin]").checked;
-      if (f.dataset.targets) {
-        payload.targets = String(data.targets || "").split(",").map((t) => {
-          const [provider, ...rest] = t.trim().split(":");
-          return { provider: provider.trim(), model: rest.join(":").trim() };
-        }).filter((t) => t.provider && t.model);
-      }
-      await act(f.dataset.post, payload, "saved");
-      f.querySelectorAll("input:not([type=number])").forEach((i) => { i.value = ""; });
+      const rates = st.model_rates || {};
+      const rateEntries = Object.entries(rates).sort(([a], [b]) => a.localeCompare(b));
+      fill("cfg-rates", rateEntries.length ? table(rateEntries.map(([model, r]) => {
+        const inInp = document.createElement("input");
+        inInp.type = "number"; inInp.step = "0.01"; inInp.min = "0";
+        inInp.className = "inline-num"; inInp.value = String(r.input_per_mtok ?? 0);
+        const outInp = document.createElement("input");
+        outInp.type = "number"; outInp.step = "0.01"; outInp.min = "0";
+        outInp.className = "inline-num"; outInp.value = String(r.output_per_mtok ?? 0);
+        const saveBtn = actionBtn("save", false, () => {
+          const next = {
+            ...rates, [model]: {
+              input_per_mtok: Number(inInp.value),
+              output_per_mtok: Number(outInp.value),
+            }
+          };
+          act("/api/settings/limits", { model_rates: next }, `updated rate for ${model}`);
+        });
+        const delBtn = actionBtn("remove", true, () => {
+          const next = { ...rates };
+          delete next[model];
+          act("/api/settings/limits", { model_rates: next }, `removed rate for ${model}`);
+        });
+        return [model, inInp, outInp, saveBtn, delBtn];
+      }), ["model", "input $/MTok", "output $/MTok", "", ""]) : null, "no custom model rates configured");
+    }
+
+    $("btn-save-allow").addEventListener("click", () => {
+      const raw = $("cfg-allow-from").value;
+      const list = raw.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
+      act("/api/settings/limits", { allow_from: list }, "ip allowlist updated");
     });
-  });
 
-  // Money is the one figure people quote at each other, so it is shown to the
-  // cent below $100 and rounded above — a headline reading $1,247.83 invites a
-  // precision the underlying rate table cannot support.
-  function usd(n) {
-    if (n >= 100) return "$" + Math.round(n).toLocaleString();
-    if (n >= 1) return "$" + n.toFixed(2);
-    if (n > 0) return "$" + n.toFixed(3);
-    return "$0";
-  }
+    $("form-add-rate").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      const data = Object.fromEntries(new FormData(f).entries());
+      const model = String(data.model || "").trim();
+      if (!model) return;
+      const cur = (cfg2 && cfg2.settings && cfg2.settings.model_rates) || {};
+      const next = {
+        ...cur,
+        [model]: {
+          input_per_mtok: Number(data.input_per_mtok),
+          output_per_mtok: Number(data.output_per_mtok),
+        },
+      };
+      await act("/api/settings/limits", { model_rates: next }, `saved rate for ${model}`);
+      f.reset();
+    });
 
-  function renderSavings() {
-    const rows = (savings && savings.rows) || [];
-    const total = rows.reduce((a, r) => a + r.usd, 0);
-    const tok = rows.reduce((a, r) => a + r.prompt_tokens + r.completion_tokens, 0);
-    const req = rows.reduce((a, r) => a + r.requests, 0);
-    $("sv-total").textContent = usd(total);
-    $("sv-tok").textContent = nfmt(tok);
-    $("sv-req").textContent = nfmt(req);
-    $("sv-paid").textContent = "$0";
+    // One submit handler for every settings form: the shape is declared on the
+    // element, so adding a form needs no new JavaScript.
+    document.querySelectorAll("form.row[data-post]").forEach((f) => {
+      f.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const data = Object.fromEntries(new FormData(f).entries());
+        const payload = {};
+        for (const [k, v] of Object.entries(data)) {
+          if (v === "") continue;
+          payload[k] = /^[0-9]+$/.test(v) && k !== "key" && k !== "label" ? Number(v) : v;
+        }
+        if (f.dataset.action) payload.action = f.dataset.action;
+        if (f.querySelector("[name=admin]")) payload.admin = f.querySelector("[name=admin]").checked;
+        if (f.dataset.targets) {
+          payload.targets = String(data.targets || "").split(",").map((t) => {
+            const [provider, ...rest] = t.trim().split(":");
+            return { provider: provider.trim(), model: rest.join(":").trim() };
+          }).filter((t) => t.provider && t.model);
+        }
+        await act(f.dataset.post, payload, "saved");
+        f.querySelectorAll("input:not([type=number])").forEach((i) => { i.value = ""; });
+      });
+    });
 
-    const body = $("tbl-savings").querySelector("tbody");
-    body.innerHTML = rows.length ? rows.map((r) => `<tr>
+    // Money is the one figure people quote at each other, so it is shown to the
+    // cent below $100 and rounded above — a headline reading $1,247.83 invites a
+    // precision the underlying rate table cannot support.
+    function usd(n) {
+      if (n >= 100) return "$" + Math.round(n).toLocaleString();
+      if (n >= 1) return "$" + n.toFixed(2);
+      if (n > 0) return "$" + n.toFixed(3);
+      return "$0";
+    }
+
+    function renderSavings() {
+      const rows = (savings && savings.rows) || [];
+      const total = rows.reduce((a, r) => a + r.usd, 0);
+      const tok = rows.reduce((a, r) => a + r.prompt_tokens + r.completion_tokens, 0);
+      const req = rows.reduce((a, r) => a + r.requests, 0);
+      $("sv-total").textContent = usd(total);
+      $("sv-tok").textContent = nfmt(tok);
+      $("sv-req").textContent = nfmt(req);
+      $("sv-paid").textContent = "$0";
+
+      const body = $("tbl-savings").querySelector("tbody");
+      body.innerHTML = rows.length ? rows.map((r) => `<tr>
       <td class="name">${esc(r.model)}</td>
       <td class="num">${nfmt(r.requests)}</td>
       <td class="num">${nfmt(r.prompt_tokens)}</td>
@@ -862,48 +1727,323 @@
       <td class="num">${usd(r.usd)}</td>
     </tr>`).join("") : `<tr><td colspan="7" class="muted">No usage recorded yet.</td></tr>`;
 
-    const d = savings && savings.default_rate;
-    $("sv-note").textContent = d
-      ? `What this traffic would have cost at the rates shown, against $0 actually spent on free tiers. `
+      const d = savings && savings.default_rate;
+      $("sv-note").textContent = d
+        ? `What this traffic would have cost at the rates shown, against $0 actually spent on free tiers. `
         + `Models without a configured rate are priced at the $${d.input_per_mtok.toFixed(2)}/$${d.output_per_mtok.toFixed(2)} default. `
         + `Rates are assumptions and editable in config; totals persist across restarts.`
-      : "";
-  }
-
-  function renderAll() {
-    renderStrip(); renderOverview(); renderModels(); renderClients(); renderCapacity(); renderReliability(); renderSavings(); renderSettings();
-  }
-
-  // Tabs
-  const tabs = $("tabs");
-  tabs.addEventListener("click", (e) => {
-    const b = e.target.closest("button[data-tab]"); if (!b) return;
-    tabs.querySelectorAll("button").forEach((x) => x.setAttribute("aria-selected", x === b));
-    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("hidden", t.id !== b.dataset.tab));
-    if (b.dataset.tab === "settings" && !cfg2) loadSettings();
-  });
-
-  bindSort("tbl-models", () => stats.models || []);
-  bindSort("tbl-clients", () => stats.clients || []);
-  bindSort("tbl-status", () => stats.statuses || []);
-
-  async function refresh() {
-    try {
-      const [c, s, h, p, v] = await Promise.all([
-        getJSON("/dash/config.json"), getJSON("/api/stats"), getJSON("/api/history"),
-        getJSON("/api/pressure"), getJSON("/api/savings"),
-      ]);
-      if (!c) return; // redirected to login
-      cfg = c; stats = s; hist = h || []; pressure = (p && p.pressured) || []; savings = v || {};
-      $("s-live").textContent = "live";
-      renderAll();
-    } catch (err) {
-      $("s-live").textContent = "offline";
-      $("s-live").style.color = "var(--err)";
+        : "";
     }
-  }
 
-  refresh();
-  setInterval(refresh, 3000);
-})();
+    function renderAll() {
+      renderStrip(); renderOverview(); renderModels(); renderClients(); renderCapacity(); renderReliability(); renderSavings();
+    }
+
+    // Tabs
+    const tabs = $("tabs");
+    tabs.addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-tab]"); if (!b) return;
+      tabs.querySelectorAll("button").forEach((x) => x.setAttribute("aria-selected", x === b));
+      document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("hidden", t.id !== b.dataset.tab));
+      if (b.dataset.tab === "settings" && !cfg2) loadSettings();
+    });
+
+    bindSort("tbl-models", () => stats.models || []);
+    bindSort("tbl-clients", () => stats.clients || []);
+    bindSort("tbl-status", () => stats.statuses || []);
+
+    async function refresh() {
+      try {
+        const [c, s, h, p, v] = await Promise.all([
+          getJSON("/dash/config.json"), getJSON("/api/stats"), getJSON("/api/history"),
+          getJSON("/api/pressure"), getJSON("/api/savings"),
+        ]);
+        if (!c) return; // redirected to login
+        cfg = c; stats = s; hist = h || []; pressure = (p && p.pressured) || []; savings = v || {};
+        $("s-live").textContent = "live";
+        renderAll();
+      } catch (err) {
+        $("s-live").textContent = "offline";
+        $("s-live").style.color = "var(--err)";
+      }
+    }
+
+    refresh();
+    setInterval(refresh, 3000);
+
+    // --- Live Sessions SSE & Slot Grid --------------------------------------
+    const SESSION_LINGER_MS = 10_000;
+    const MAX_COMPLETED_SESSIONS = 50;
+    const sessionSlots = []; // [{ el, sessionId }]
+    const sessionsMap = new Map(); // sessionId -> state
+
+    function fmtTime(ts) {
+      const d = new Date(ts || Date.now());
+      return d.toTimeString().slice(0, 8);
+    }
+
+    function updateSessionCounts() {
+      let active = 0;
+      let done = 0;
+      for (const s of sessionsMap.values()) {
+        if (s.completed) done++; else active++;
+      }
+      $("sess-active-cnt").textContent = String(active);
+      $("sess-done-cnt").textContent = String(done);
+      $("sessions-empty").classList.toggle("hidden", active > 0);
+      $("sessions-done-wrap").classList.toggle("hidden", done === 0);
+    }
+
+    function acquireSlot(sessionId, cardEl) {
+      const grid = $("sessions-grid");
+      let slot = sessionSlots.find((s) => s.sessionId === null);
+      if (!slot) {
+        const el = document.createElement("div");
+        el.className = "session-slot";
+        grid.appendChild(el);
+        slot = { el, sessionId: null };
+        sessionSlots.push(slot);
+      }
+      slot.sessionId = sessionId;
+      slot.el.innerHTML = "";
+      slot.el.appendChild(cardEl);
+      return slot;
+    }
+
+    function releaseSlot(sessionId) {
+      const slot = sessionSlots.find((s) => s.sessionId === sessionId);
+      if (slot) {
+        slot.sessionId = null;
+        slot.el.innerHTML = "";
+      }
+    }
+
+    function moveSessionToCompleted(s) {
+      if (s.inFlight > 0 || s.completed) return;
+      s.completed = true;
+      s.lingerTimer = null;
+      s.cardEl.classList.remove("is-active");
+      releaseSlot(s.id);
+      const doneGrid = $("sessions-done-grid");
+      doneGrid.prepend(s.cardEl);
+      while (doneGrid.children.length > MAX_COMPLETED_SESSIONS) {
+        const last = doneGrid.lastElementChild;
+        if (last && last.dataset.sessionId) sessionsMap.delete(last.dataset.sessionId);
+        doneGrid.removeChild(last);
+      }
+      updateSessionCounts();
+    }
+
+    function getOrCreateSession(ev) {
+      const id = ev.session_id || "r-0";
+      let s = sessionsMap.get(id);
+      if (!s) {
+        const cardEl = document.createElement("div");
+        cardEl.className = "session-card is-active";
+        cardEl.dataset.sessionId = id;
+        cardEl.innerHTML = `
+        <div class="session-head">
+          <span class="session-id">${esc(id)}</span>
+          <span class="session-meta"></span>
+          <span class="chip">active</span>
+        </div>
+        <div class="session-body"></div>
+      `;
+        s = {
+          id,
+          cardEl,
+          headMetaEl: cardEl.querySelector(".session-meta"),
+          chipEl: cardEl.querySelector(".chip"),
+          bodyEl: cardEl.querySelector(".session-body"),
+          turns: 0,
+          inFlight: 0,
+          completed: false,
+          lingerTimer: null,
+          currentAttemptEl: null,
+          currentAttemptSummaryEl: null,
+          currentAttemptNum: 0,
+        };
+        sessionsMap.set(id, s);
+        acquireSlot(id, cardEl);
+        updateSessionCounts();
+      } else if (s.completed) {
+        s.completed = false;
+        s.cardEl.classList.add("is-active");
+        acquireSlot(id, s.cardEl);
+        updateSessionCounts();
+      }
+      if (s.lingerTimer) {
+        clearTimeout(s.lingerTimer);
+        s.lingerTimer = null;
+      }
+      return s;
+    }
+
+    function foldCurrentAttempt(s, outcomeText, outcomeClass) {
+      if (!s.currentAttemptEl) return;
+      if (outcomeText && s.currentAttemptSummaryEl) {
+        s.currentAttemptSummaryEl.textContent =
+          `Attempt #${s.currentAttemptNum} · ${outcomeText}`;
+      }
+      if (outcomeClass) {
+        s.currentAttemptEl.classList.remove("ok", "err");
+        s.currentAttemptEl.classList.add(outcomeClass);
+      }
+      s.currentAttemptEl.open = false;
+      s.currentAttemptEl = null;
+      s.currentAttemptSummaryEl = null;
+    }
+
+    function appendEventLine(s, text, cls) {
+      const line = document.createElement("div");
+      line.className = "ev-line" + (cls ? " " + cls : "");
+      line.textContent = text;
+      const target = s.currentAttemptEl || s.bodyEl;
+      target.appendChild(line);
+      s.bodyEl.scrollTop = s.bodyEl.scrollHeight;
+    }
+
+    function handleSessionEvent(ev) {
+      const s = getOrCreateSession(ev);
+      const t = fmtTime(ev.ts);
+
+      switch (ev.type) {
+        case "request_started": {
+          s.turns += 1;
+          s.inFlight += 1;
+          s.headMetaEl.textContent = `${ev.client} · ${ev.model}`;
+          s.chipEl.className = "chip";
+          s.chipEl.textContent = ev.stream ? "streaming" : "active";
+          const hdr = document.createElement("div");
+          hdr.className = "turn-hdr";
+          hdr.innerHTML = `<span>Turn #${s.turns} · ${esc(ev.model)} (${esc(ev.path)})</span><span>${t}</span>`;
+          s.bodyEl.appendChild(hdr);
+          s.bodyEl.scrollTop = s.bodyEl.scrollHeight;
+          break;
+        }
+        case "attempt_started": {
+          foldCurrentAttempt(s, "retrying", "err");
+          s.currentAttemptNum = ev.attempt;
+          const det = document.createElement("details");
+          det.className = "attempt";
+          det.open = true;
+          const sum = document.createElement("summary");
+          sum.textContent = `Attempt #${ev.attempt} · in progress`;
+          det.appendChild(sum);
+          s.bodyEl.appendChild(det);
+          s.currentAttemptEl = det;
+          s.currentAttemptSummaryEl = sum;
+          s.bodyEl.scrollTop = s.bodyEl.scrollHeight;
+          break;
+        }
+        case "waiting_for_slot":
+          appendEventLine(s, `[${t}] waiting for rate slot (${ev.model})`, "info");
+          break;
+        case "no_permit":
+          appendEventLine(s, `[${t}] no permit available, retrying in 10s`, "warn");
+          break;
+        case "sleeping":
+          appendEventLine(s, `[${t}] sleeping ${ev.duration} for ${ev.lane}`, "warn");
+          break;
+        case "woke_up":
+          appendEventLine(s, `[${t}] woke up from cooldown`, "info");
+          break;
+        case "trying_lane":
+          if (s.currentAttemptSummaryEl) {
+            s.currentAttemptSummaryEl.textContent = `Attempt #${s.currentAttemptNum} · ${ev.lane}`;
+          }
+          appendEventLine(s, `[${t}] trying ${ev.lane}`, "info");
+          break;
+        case "sending_upstream":
+          appendEventLine(s, `[${t}] sending request upstream`, "");
+          break;
+        case "response_headers":
+          appendEventLine(s, `[${t}] response ${ev.status} (${ev.mode})`, ev.status < 400 ? "ok" : "warn");
+          break;
+        case "upstream_error":
+          appendEventLine(s, `[${t}] upstream error: ${ev.error}`, "err");
+          break;
+        case "stream_dry":
+          appendEventLine(s, `[${t}] SSE stream went dry (2m timeout)`, "err");
+          break;
+        case "stream_error":
+          appendEventLine(s, `[${t}] stream error: ${ev.error}`, "err");
+          break;
+        case "empty_completion":
+          appendEventLine(s, `[${t}] empty completion (200 OK)`, "warn");
+          break;
+        case "invalid_json":
+          appendEventLine(s, `[${t}] invalid JSON in 200 OK response`, "err");
+          break;
+        case "payload_error":
+          appendEventLine(s, `[${t}] payload read error: ${ev.error}`, "err");
+          break;
+        case "lane_benched":
+          appendEventLine(s, `[${t}] benched ${ev.lane} for ${ev.duration} (status ${ev.status})`, "warn");
+          break;
+        case "lane_soft_excluded":
+          appendEventLine(s, `[${t}] soft-excluded ${ev.lane} (status ${ev.status})`, "err");
+          break;
+        case "sse_mismatch":
+          appendEventLine(s, `[${t}] SSE mismatch: client=${ev.client_is_sse}, upstream=${ev.upstream_is_sse}`, "warn");
+          break;
+        case "unknown_model": {
+          foldCurrentAttempt(s, `404 unknown model (${ev.model})`, "err");
+          appendEventLine(s, `[${t}] virtual model not found: ${ev.model}`, "err");
+          s.inFlight = Math.max(0, s.inFlight - 1);
+          s.chipEl.className = "chip err";
+          s.chipEl.textContent = "404";
+          if (s.inFlight === 0) {
+            s.lingerTimer = setTimeout(() => moveSessionToCompleted(s), SESSION_LINGER_MS);
+          }
+          break;
+        }
+        case "request_completed": {
+          const ok = ev.status >= 200 && ev.status < 400;
+          const target = ev.target_model ? ` -> ${ev.target_model}` : "";
+          foldCurrentAttempt(s, `${ev.status}${target} (${ev.duration})`, ok ? "ok" : "err");
+          appendEventLine(
+            s,
+            `[${t}] completed ${ev.status} · ${ev.model}${target} · key ${ev.key || "—"} (${ev.duration})`,
+            ok ? "ok" : "err"
+          );
+          s.inFlight = Math.max(0, s.inFlight - 1);
+          s.chipEl.className = "chip " + (ok ? "ok" : "err");
+          s.chipEl.textContent = `${ev.status} · ${ev.duration}`;
+          if (s.inFlight === 0) {
+            s.lingerTimer = setTimeout(() => moveSessionToCompleted(s), SESSION_LINGER_MS);
+          }
+          break;
+        }
+      }
+    }
+
+    $("sess-clear-done").addEventListener("click", () => {
+      $("sessions-done-grid").innerHTML = "";
+      for (const [id, s] of sessionsMap.entries()) {
+        if (s.completed) sessionsMap.delete(id);
+      }
+      updateSessionCounts();
+    });
+
+    function connectEvents() {
+      const statusEl = $("sse-status");
+      const es = new EventSource("/api/events", { withCredentials: true });
+      es.onopen = () => {
+        statusEl.className = "chip ok";
+        statusEl.textContent = "sse connected";
+      };
+      es.onmessage = (msg) => {
+        if (!msg.data) return;
+        try {
+          handleSessionEvent(JSON.parse(msg.data));
+        } catch (_) { /* ignore malformed frame */ }
+      };
+      es.onerror = () => {
+        statusEl.className = "chip err";
+        statusEl.textContent = "reconnecting…";
+      };
+    }
+    connectEvents();
+  })();
 </script>

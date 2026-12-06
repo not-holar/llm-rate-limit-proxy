@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod config;
 pub mod dispatch;
+pub mod events;
 pub mod governor;
 pub mod history;
 pub mod ledger;
@@ -17,7 +18,7 @@ pub mod std_io;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicBool, AtomicUsize};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use core::time::Duration;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -68,6 +69,18 @@ pub struct AppState {
     pub metrics: metrics::Metrics,
     /// Persisted 5-minute snapshots for range views.
     pub history: Arc<history::History>,
+    /// Live session event broadcaster (terminal logs + dashboard SSE).
+    pub events: events::Broadcast,
+    /// Monotonic counter for fallback `r-{id}` session IDs when a request has
+    /// no conversation hash.
+    pub request_id: AtomicU64,
+}
+
+impl AppState {
+    /// Allocate the next fallback request ID.
+    pub fn next_request_id(&self) -> u64 {
+        self.request_id.fetch_add(1, Ordering::Relaxed)
+    }
 }
 
 /// This process's per-model counters, in the shape the ledger folds onto its
@@ -139,7 +152,7 @@ async fn api_history(
 
 async fn api_stats(State(state): State<Arc<AppState>>) -> Response {
     match state.metrics.stats() {
-        Ok(stats) => Json(stats).into_response(),
+        Ok(s) => Json(s).into_response(),
         Err(_) => (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": "metrics mutex poisoned"})),
@@ -156,6 +169,31 @@ async fn api_pressure(State(state): State<Arc<AppState>>) -> Json<serde_json::Va
     Json(serde_json::json!({
         "pressured": state.governor.pressured(std::time::Instant::now()),
     }))
+}
+
+/// Live SSE stream of [`events::EventEnvelope`]s for the dashboard Sessions tab.
+async fn api_events(
+    State(state): State<Arc<AppState>>,
+) -> axum::response::Sse<
+    impl futures_util::Stream<Item = Result<axum::response::sse::Event, core::convert::Infallible>>,
+> {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use tokio::sync::broadcast::error::RecvError;
+
+    let rx = state.events.subscribe();
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(env) => {
+                    let data = serde_json::to_string(&env).unwrap_or_default();
+                    return Some((Ok(Event::default().data(data)), rx));
+                }
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return None,
+            }
+        }
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 /// Live bootstrap config for the dashboard (pool shape, capacity, uptime).
@@ -367,6 +405,8 @@ pub async fn run() {
         provider_window,
         metrics: metrics::Metrics::default(),
         history,
+        events: events::Broadcast::new(),
+        request_id: AtomicU64::new(1),
     });
 
     // Snapshot the request total on an interval so range views have trend data.
@@ -411,6 +451,7 @@ pub async fn run() {
         .route("/api/stats", get(api_stats))
         .route("/api/savings", get(api_savings))
         .route("/api/pressure", get(api_pressure))
+        .route("/api/events", get(api_events))
         .route("/api/settings", get(settings::view))
         // Minting and revoking a client credential is self-service: someone who
         // contributes a key needs their own bearer token without being handed

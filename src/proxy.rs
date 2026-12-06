@@ -227,6 +227,7 @@ pub fn try_admit(counter: &Arc<AtomicUsize>, max: usize) -> Option<InflightGuard
 /// between diagnosing that in seconds and guessing at it for an afternoon.
 #[derive(Debug, Clone, Hash)]
 struct RecordArgs {
+    session_id: String,
     client: String,
     virtual_model: String,
     path: String,
@@ -238,6 +239,7 @@ struct RecordArgs {
 fn record(
     state: &AppState,
     RecordArgs {
+        session_id,
         client,
         lane,
         path,
@@ -252,17 +254,22 @@ fn record(
     // Which key carried it. For a key-rotation proxy this is the one field that
     // answers "is rotation actually spreading load", and its absence hides a
     // pool quietly collapsing onto one key.
-    eprintln!(
-        "[{client}] 📨  Status: {status}{}   API key: {}   Model: \"{virtual_model}\"{}   Path: {path} ({})",
-        if status == 200 { "💚" } else { "" },
-        lane.as_ref()
-            .map_or_default(|lane| key_to_string_censored(&lane.key)),
-        lane.as_ref()
-            .map_or_default(|x| format!(" -> \"{}\"", x.model)),
-        Instant::now()
-            .checked_duration_since(started)
-            .map_or("None".to_string(), |x| humantime::format_duration(x)
-                .to_string())
+    let duration = Instant::now()
+        .checked_duration_since(started)
+        .map_or("None".to_string(), |x| {
+            humantime::format_duration(x).to_string()
+        });
+    state.events.send(
+        session_id,
+        crate::events::SessionEvent::RequestCompleted {
+            client,
+            status: status.into(),
+            model: virtual_model,
+            target_model: lane.as_ref().map(|x| x.model.clone()),
+            key: lane.as_ref().map(|x| key_to_string_censored(&x.key).to_owned()),
+            path,
+            duration,
+        },
     );
 }
 
@@ -272,10 +279,10 @@ fn record(
 fn bench_lane(
     state: &AppState,
     lane: &Lane,
-    // model: &str,
     status: StatusCode,
     cooldown: Option<Duration>,
     client: &str,
+    session_id: &str,
 ) {
     let cooldown = cooldown.unwrap_or(DEFAULT_BENCH);
 
@@ -284,10 +291,14 @@ fn bench_lane(
     // Retries are invisible in the access log, which only records how a
     // request finally ended. Without this line an operator can see that the
     // governor engaged but has no way to count the pushback behind it.
-    eprintln!(
-        "[{client}]  ✋ Benched {lane} for {duration}   Status: {status}",
-        lane = lane.to_string_brief(),
-        duration = humantime::format_duration(cooldown),
+    state.events.send(
+        session_id,
+        crate::events::SessionEvent::LaneBenched {
+            client: client.to_owned(),
+            lane: lane.to_string_brief(),
+            duration: humantime::format_duration(cooldown).to_string(),
+            status: status.into(),
+        },
     );
 }
 
@@ -634,6 +645,7 @@ pub async fn handle(
         record(
             &state,
             RecordArgs {
+                session_id: format!("r-{}", state.next_request_id()),
                 client,
                 virtual_model: "props".into(),
                 path: path_query,
@@ -667,6 +679,10 @@ pub async fn handle(
         );
     };
     let session = parsed.as_ref().and_then(session_key);
+    let session_id = match session {
+        Some(h) => format!("s-{h:016x}"),
+        None => format!("r-{}", state.next_request_id()),
+    };
 
     // What the harness asked for, in counts and sizes only. Conversation depth
     // and output budget are the two that explain a bill; temperature and tool
@@ -698,6 +714,16 @@ pub async fn handle(
     let client_is_sse = parsed.as_ref().is_some_and(wants_stream);
     state.metrics.record_stream_mix(client_is_sse);
 
+    state.events.send(
+        session_id.clone(),
+        crate::events::SessionEvent::RequestStarted {
+            client: client.clone(),
+            model: model_label.clone(),
+            path: path_query.clone(),
+            stream: client_is_sse,
+        },
+    );
+
     let core_args = HandleCoreArgs {
         state: state.clone(),
         request_method: method,
@@ -707,11 +733,13 @@ pub async fn handle(
         virtual_model: model_label.clone(),
         client_is_sse,
         session,
+        session_id: session_id.clone(),
         client: client.clone(),
         request_started: t0,
     };
 
     let deadline_record_args = RecordArgs {
+        session_id,
         client,
         virtual_model: model_label,
         path: path_query,
@@ -802,6 +830,7 @@ struct HandleCoreArgs {
     virtual_model: String,
     client_is_sse: bool,
     session: Option<u64>,
+    session_id: String,
     client: String,
     request_started: Instant,
 }
@@ -817,6 +846,7 @@ async fn handle_core(
         client_is_sse,
         virtual_model,
         session,
+        session_id,
         client,
         request_started,
     }: HandleCoreArgs,
@@ -838,16 +868,31 @@ async fn handle_core(
     // let mut excluded: HashSet<LaneSkeleton> = HashSet::default();
 
     let pool = state.pool.clone();
+    let mut attempt = 0usize;
 
     'attempt: loop {
         tokio::task::yield_now().await;
+        attempt += 1;
+        state.events.send(
+            session_id.clone(),
+            crate::events::SessionEvent::AttemptStarted {
+                client: client.clone(),
+                attempt,
+            },
+        );
 
         let alias_exists = {
             let aliases = &state.store.lock().unwrap().aliases;
             aliases.iter().any(|a| a.name == virtual_model)
         };
         if !alias_exists {
-            eprintln!("[{client}] Virtual model not found: {virtual_model}");
+            state.events.send(
+                session_id.clone(),
+                crate::events::SessionEvent::UnknownModel {
+                    client: client.clone(),
+                    model: virtual_model.clone(),
+                },
+            );
 
             let headers = HeaderMap::from_iter([(
                 http::header::CONTENT_TYPE,
@@ -869,15 +914,25 @@ async fn handle_core(
         // let mut excluded: HashSet<LaneSkeleton> = HashSet::default();
 
         let queued_at = Instant::now();
-        eprintln!("\n");
-        eprintln!("[{client}] Waiting for rate_slot");
+        state.events.send(
+            session_id.clone(),
+            crate::events::SessionEvent::WaitingForSlot {
+                client: client.clone(),
+                model: virtual_model.clone(),
+            },
+        );
         let rate_slot = state
             .dispatch
             .acquire_for_alias(&virtual_model, session, None)
             .await;
 
         let Some(permit) = rate_slot else {
-            eprintln!("[{client}] Couldn't get a permit. Will retry in 10s.");
+            state.events.send(
+                session_id.clone(),
+                crate::events::SessionEvent::NoPermit {
+                    client: client.clone(),
+                },
+            );
             // avoid spinlocking if somehow no models with cooldowns are available.
             tokio::time::sleep(Duration::from_secs(10)).await;
             continue 'attempt;
@@ -887,28 +942,50 @@ async fn handle_core(
         let cooldown_until = lane.cooldown_ends(Instant::now());
 
         if let Some(time) = cooldown_until.and_then(|t| t.checked_add(Duration::from_secs(1))) {
-            eprintln!(
-                "\n[{client}] 💤 Sleeping for {} until the closest model-key-provider combination ({}) is available again",
-                time.checked_duration_since(Instant::now())
-                    .map_or("None".to_string(), |x| humantime::format_duration(x)
-                        .to_string()),
-                lane.to_string_brief()
+            let duration = time
+                .checked_duration_since(Instant::now())
+                .map_or("None".to_string(), |x| {
+                    humantime::format_duration(x).to_string()
+                });
+            state.events.send(
+                session_id.clone(),
+                crate::events::SessionEvent::Sleeping {
+                    client: client.clone(),
+                    lane: lane.to_string_brief(),
+                    duration,
+                },
             );
 
             tokio::time::sleep_until(time.into()).await;
-            eprintln!("[{client}] ☕☀️ Done sleeping");
+            state.events.send(
+                session_id.clone(),
+                crate::events::SessionEvent::WokeUp {
+                    client: client.clone(),
+                },
+            );
         }
 
         let _ = state
             .metrics
             .record_queue_wait(Instant::now().saturating_duration_since(queued_at));
 
-        eprintln!("[{client}] Trying {}", lane.to_string_brief());
+        state.events.send(
+            session_id.clone(),
+            crate::events::SessionEvent::TryingLane {
+                client: client.clone(),
+                lane: lane.to_string_brief(),
+            },
+        );
 
         let out_body = rewrite_model(&request_body, Some(lane.model.as_str()));
         let upstream_at = Instant::now();
 
-        eprintln!("[{client}] Sending request upstream");
+        state.events.send(
+            session_id.clone(),
+            crate::events::SessionEvent::SendingUpstream {
+                client: client.clone(),
+            },
+        );
 
         let deadline = upstream_at.checked_add(Duration::from_mins(15));
 
@@ -947,6 +1024,7 @@ async fn handle_core(
                     StatusCode::GATEWAY_TIMEOUT,
                     Some(cooldown),
                     &client,
+                    &session_id,
                 );
             }
         }
@@ -964,9 +1042,16 @@ async fn handle_core(
                     StatusCode::BAD_GATEWAY,
                     Some(DEFAULT_BENCH_ON_ERROR),
                     &client,
+                    &session_id,
                 );
 
-                eprintln!("[{client}] ⚠️ Hit an error: {e}");
+                state.events.send(
+                    session_id.clone(),
+                    crate::events::SessionEvent::UpstreamError {
+                        client: client.clone(),
+                        error: e.to_string(),
+                    },
+                );
                 continue 'attempt;
             }
         };
@@ -980,9 +1065,13 @@ async fn handle_core(
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|ct| ct.trim().starts_with("text/event-stream"));
 
-        eprintln!(
-            "[{client}] Got response. Status: {status}. Starting {} path",
-            if upstream_is_sse { "SSE" } else { "Buffered" },
+        state.events.send(
+            session_id.clone(),
+            crate::events::SessionEvent::ResponseHeaders {
+                client: client.clone(),
+                status: status.into(),
+                mode: if upstream_is_sse { "SSE" } else { "Buffered" }.to_owned(),
+            },
         );
 
         let maybe_retry_after = retry_after_from_headers(&headers);
@@ -1002,8 +1091,11 @@ async fn handle_core(
                 .bytes_stream()
                 .timeout(Duration::from_mins(2))
                 .inspect_err(|_| {
-                    eprintln!(
-                        "[{client}] SSE stream went dry (no activity/heartbeats for 2 minutes)"
+                    state.events.send(
+                        session_id.clone(),
+                        crate::events::SessionEvent::StreamDry {
+                            client: client.clone(),
+                        },
                     );
                 })
                 .map_while(core::result::Result::ok);
@@ -1019,7 +1111,13 @@ async fn handle_core(
                 match sse_events.next().await {
                     None => break Err(None),
                     Some(Err(err)) => {
-                        eprintln!("[{client}] ⚠️ Response stream error: {err}");
+                        state.events.send(
+                            session_id.clone(),
+                            crate::events::SessionEvent::StreamError {
+                                client: client.clone(),
+                                error: err.to_string(),
+                            },
+                        );
 
                         bench_lane(
                             &state,
@@ -1030,6 +1128,7 @@ async fn handle_core(
                                     .clamp(Duration::from_mins(2), Duration::from_hours(24)),
                             ),
                             &client,
+                            &session_id,
                         );
 
                         continue 'attempt;
@@ -1119,6 +1218,7 @@ async fn handle_core(
                         StatusCode::GATEWAY_TIMEOUT,
                         Some(cooldown),
                         &client,
+                        &session_id,
                     );
                 }
             }
@@ -1134,7 +1234,12 @@ async fn handle_core(
                     if let Ok(parsed_payload) = maybe_json {
                         if status == Some(StatusCode::OK) {
                             if is_empty_completion(&parsed_payload) {
-                                eprintln!("[{client}] ⚠️ Empty completion");
+                                state.events.send(
+                                    session_id.clone(),
+                                    crate::events::SessionEvent::EmptyCompletion {
+                                        client: client.clone(),
+                                    },
+                                );
 
                                 bench_lane(
                                     &state,
@@ -1142,6 +1247,7 @@ async fn handle_core(
                                     StatusCode::BAD_GATEWAY,
                                     Some(DEFAULT_BENCH_ON_ERROR),
                                     &client,
+                                    &session_id,
                                 );
 
                                 continue 'attempt;
@@ -1170,16 +1276,24 @@ async fn handle_core(
                         }
                     } else {
                         if status == Some(StatusCode::OK) {
-                            eprintln!(
-                                "[{client}] Upstream's response StatusCode is OK(200), but \
-                                the payload isn't valid JSON:\n{payload:?}",
+                            state.events.send(
+                                session_id.clone(),
+                                crate::events::SessionEvent::InvalidJson {
+                                    client: client.clone(),
+                                },
                             );
                         }
                         Err(None)
                     }
                 }
                 Err(err) => {
-                    eprintln!("[{client}] Couldn't load response payload:\n{err:?}");
+                    state.events.send(
+                        session_id.clone(),
+                        crate::events::SessionEvent::PayloadError {
+                            client: client.clone(),
+                            error: format!("{err:?}"),
+                        },
+                    );
 
                     Err(None)
                 }
@@ -1206,6 +1320,7 @@ async fn handle_core(
                 record(
                     &state,
                     RecordArgs {
+                        session_id: session_id.clone(),
                         client: client.clone(),
                         virtual_model,
                         path,
@@ -1216,17 +1331,14 @@ async fn handle_core(
                 );
 
                 if client_is_sse != upstream_is_sse {
-                    eprintln!(
-                        "[{client}] ⚠️ client_is_sse ({client_is_sse}) does not match upstream_is_sse \
-                        ({upstream_is_sse}). This will most likely cause issues."
+                    state.events.send(
+                        session_id,
+                        crate::events::SessionEvent::SseMismatch {
+                            client,
+                            client_is_sse,
+                            upstream_is_sse,
+                        },
                     );
-                    if client_is_sse {
-                        eprintln!("[{client}] Consider disabling streaming mode in your client.");
-                    } else {
-                        eprintln!(
-                            "[{client}] This is upstream's fault as the client didn't request SSE."
-                        );
-                    }
                 }
 
                 break (StatusCode::OK, headers, payload);
@@ -1296,7 +1408,7 @@ async fn handle_core(
 
                 if is_retryable(status.into()) {
                     // Bench the lane on retryable.
-                    bench_lane(&state, lane, status, Some(cooldown), &client);
+                    bench_lane(&state, lane, status, Some(cooldown), &client, &session_id);
 
                     if status == StatusCode::SERVICE_UNAVAILABLE {
                         // if the model is currently overloaded, bench all other lanes with
@@ -1311,19 +1423,25 @@ async fn handle_core(
                             // .filter(|&x| !excluded.contains(&x.into()))
                             .filter(|&x| x.model == lane.model && x.provider == lane.provider)
                         {
-                            bench_lane(&state, matching_lane, status, Some(cooldown), &client);
+                            bench_lane(
+                                &state,
+                                matching_lane,
+                                status,
+                                Some(cooldown),
+                                &client,
+                                &session_id,
+                            );
                         }
                     }
                 } else {
                     // On unrecoverable statuses, take the lane completely out of rotation
-                    // let skeleton = lane.into();
-                    // eprintln!(
-                    //     "[{client}] 🚫 Lane ({skeleton}) added to the exclude list, Status {status}"
-                    // );
-                    // excluded.insert(skeleton);
-                    eprintln!(
-                        "[{client}] 🚫 Lane ({}) soft-excluded, Status {status}",
-                        lane.to_string_brief()
+                    state.events.send(
+                        session_id.clone(),
+                        crate::events::SessionEvent::LaneSoftExcluded {
+                            client: client.clone(),
+                            lane: lane.to_string_brief(),
+                            status: status.into(),
+                        },
                     );
                     bench_lane(
                         &state,
@@ -1331,6 +1449,7 @@ async fn handle_core(
                         status,
                         Some(Duration::from_hours(48)),
                         &client,
+                        &session_id,
                     );
                 }
 
