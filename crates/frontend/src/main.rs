@@ -65,27 +65,28 @@ fn App() -> impl IntoView {
             if let Ok(c) = gloo_net::http::Request::get("/dash/config.json")
                 .send()
                 .await
+                && let Ok(cfg) = c.json::<DashConfig>().await
             {
-                if let Ok(cfg) = c.json::<DashConfig>().await {
-                    config.set(cfg);
-                }
+                config.set(cfg);
             }
-            if let Ok(s) = gloo_net::http::Request::get("/api/stats").send().await {
-                if let Ok(st) = s.json::<Stats>().await {
-                    stats.set(st);
-                }
+
+            if let Ok(s) = gloo_net::http::Request::get("/api/stats").send().await
+                && let Ok(st) = s.json::<Stats>().await
+            {
+                stats.set(st);
             }
-            if let Ok(sv) = gloo_net::http::Request::get("/api/savings").send().await {
-                if let Ok(svg) = sv.json::<SavingsResponse>().await {
-                    savings.set(svg);
-                }
+
+            if let Ok(sv) = gloo_net::http::Request::get("/api/savings").send().await
+                && let Ok(svg) = sv.json::<SavingsResponse>().await
+            {
+                savings.set(svg);
             }
-            if let Ok(pr) = gloo_net::http::Request::get("/api/pressure").send().await {
-                if let Ok(val) = pr.json::<serde_json::Value>().await {
-                    if let Some(arr) = val.get("pressured").and_then(|v| v.as_array()) {
-                        pressure.set(arr.clone());
-                    }
-                }
+
+            if let Ok(pr) = gloo_net::http::Request::get("/api/pressure").send().await
+                && let Ok(val) = pr.json::<serde_json::Value>().await
+                && let Some(arr) = val.get("pressured").and_then(|v| v.as_array())
+            {
+                pressure.set(arr.clone());
             }
         });
     });
@@ -104,12 +105,11 @@ fn App() -> impl IntoView {
 
         leptos::task::spawn_local(async move {
             while let Some(msg_res) = stream.next().await {
-                if let Ok((_, msg)) = msg_res {
-                    if let Some(text) = msg.data().as_string() {
-                        if let Ok(env) = serde_json::from_str::<EventEnvelope>(&text) {
-                            handle_event(sessions, env);
-                        }
-                    }
+                if let Ok((_, msg)) = msg_res
+                    && let Some(text) = msg.data().as_string()
+                    && let Ok(env) = serde_json::from_str::<EventEnvelope>(&text)
+                {
+                    handle_event(sessions, env);
                 }
             }
             sse_connected.set(false);
@@ -587,10 +587,10 @@ fn SettingsView() -> impl IntoView {
 
     Effect::new(move |_| {
         leptos::task::spawn_local(async move {
-            if let Ok(resp) = gloo_net::http::Request::get("/api/settings").send().await {
-                if let Ok(val) = resp.json::<serde_json::Value>().await {
-                    settings_data.set(Some(val));
-                }
+            if let Ok(resp) = gloo_net::http::Request::get("/api/settings").send().await
+                && let Ok(val) = resp.json::<serde_json::Value>().await
+            {
+                settings_data.set(Some(val));
             }
         });
     });
