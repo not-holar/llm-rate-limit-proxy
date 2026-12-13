@@ -912,8 +912,8 @@ mod tests {
         assert!(converted.ends_with("data: [DONE]\n\n"));
     }
 
-    #[test]
-    fn converts_native_sse_candidates_with_stable_tool_call_identity() {
+    #[tokio::test]
+    async fn converts_native_sse_candidates_with_stable_tool_call_identity() {
         let input = Bytes::from(
             "data: {\"responseId\":\"native-stream\",\"modelVersion\":\"gemini-test\",\"candidates\":[{\"index\":0,\"content\":{\"parts\":[{\"text\":\"considering\",\"thought\":true},{\"text\":\"answer\"},{\"functionCall\":{\"name\":\"lookup\",\"args\":{\"q\":\"x\"}},\"thoughtSignature\":\"stream-signature\"}]},\"finishReason\":\"STOP\"}]}\n\ndata: {\"responseId\":\"native-stream\",\"modelVersion\":\"gemini-test\",\"candidates\":[{\"index\":0,\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"lookup\",\"args\":{\"q\":\"x\"}},\"thoughtSignature\":\"stream-signature\"}]}}]}\n\ndata: [DONE]\n\n",
         );
@@ -945,14 +945,22 @@ mod tests {
             chunks[1].pointer("/choices/0/delta/tool_calls/0/id")
         );
 
-        let cache = crate::thought_signatures::ThoughtSignatures::load(None);
-        cache.capture_sse_response(&Bytes::from(converted), "provider", "gemini-test");
+        let cache = crate::thought_signatures::ThoughtSignatures::load(None).await;
+        cache
+            .capture_sse_response(
+                &Bytes::from(converted),
+                "provider",
+                "gemini-test",
+                "session",
+            )
+            .await;
         let tool_call_id = chunks[0]["choices"][0]["delta"]["tool_calls"][0]["id"]
             .as_str()
             .unwrap();
         assert_eq!(
             cache
-                .get("provider", "gemini-test", tool_call_id)
+                .get("provider", "gemini-test", "session", tool_call_id)
+                .await
                 .as_deref(),
             Some("stream-signature")
         );

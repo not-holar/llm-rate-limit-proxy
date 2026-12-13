@@ -401,9 +401,12 @@ pub async fn run() {
     // Deliberately not covered by history retention: a lifetime total that gets
     // pruned is not a lifetime total.
     let ledger = Arc::new(ledger::Ledger::load(Some(data_dir.join("usage.json"))));
-    let thought_signatures = Arc::new(thought_signatures::ThoughtSignatures::load(Some(
-        data_dir.join("thought-signatures.jsonl"),
-    )));
+    let thought_signatures = Arc::new(
+        thought_signatures::ThoughtSignatures::load(Some(
+            data_dir.join("thought-signatures.jsonl"),
+        ))
+        .await,
+    );
 
     // Undocumented test knob; 60s is the contract. Lets pacing tests run fast.
     let provider_window = env_or("LLM_RATE_LIMIT_PROXY_PROVIDER_WINDOW_MS", "")

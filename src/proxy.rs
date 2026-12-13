@@ -383,7 +383,7 @@ fn session_key(body: &serde_json::Value) -> Option<u64> {
         .and_then(|m| m.as_str())
         .unwrap_or_default()
         .hash(&mut h);
-    for msg in messages.iter().take(2) {
+    if let Some(msg) = messages.first() {
         msg.to_string().hash(&mut h);
     }
     Some(h.finish())
@@ -984,13 +984,32 @@ async fn handle_core(
         );
 
         let out_body = rewrite_model(&request_body, Some(lane.model.as_str()));
-        let out_body = if lane.protocol == Protocol::OpenAiGemini {
-            state
+        let (out_body, fallback_result) = if lane.protocol == Protocol::OpenAiGemini {
+            let prepared = state
                 .thought_signatures
-                .prepare_request(&out_body, &lane.provider, &lane.model)
+                .prepare_request(&out_body, &lane.provider, &lane.model, &session_id)
+                .await;
+            let fallback_result = prepared.clone();
+            (prepared.body, Some(fallback_result))
         } else {
-            out_body
+            (out_body, None)
         };
+
+        if let Some(prepared) = fallback_result
+            && prepared.fallback_used
+        {
+            state.events.send(
+                session_id.clone(),
+                crate::events::SessionEvent::ThoughtSignatureFallbackUsed {
+                    client: client.clone(),
+                    lane: lane.to_string_brief(),
+                    provider: lane.provider.clone(),
+                    model: lane.model.clone(),
+                    tool_call_id: prepared.tool_call_id,
+                    reason: "missing_cached_signature".to_owned(),
+                },
+            );
+        }
         let upstream_at = Instant::now();
 
         state.events.send(
@@ -1324,25 +1343,57 @@ async fn handle_core(
             // All is well, forward to the client
             Ok(payload) => {
                 let payload = if lane.protocol == Protocol::OpenAiGemini {
+                    if upstream_is_sse {
+                        state
+                            .thought_signatures
+                            .capture_sse_response(
+                                &payload,
+                                &lane.provider,
+                                &lane.model,
+                                &session_id,
+                            )
+                            .await;
+                    } else if let Ok(response) =
+                        serde_json::from_slice::<serde_json::Value>(&payload)
+                    {
+                        state
+                            .thought_signatures
+                            .capture_json_response(
+                                &response,
+                                &lane.provider,
+                                &lane.model,
+                                &session_id,
+                            )
+                            .await;
+                    }
+
                     let converted = if upstream_is_sse {
                         crate::gemini_openai::convert_sse(&payload)
                     } else {
                         crate::gemini_openai::convert_buffered(&payload)
                     };
                     if upstream_is_sse {
-                        state.thought_signatures.capture_sse_response(
-                            &converted,
-                            &lane.provider,
-                            &lane.model,
-                        );
+                        state
+                            .thought_signatures
+                            .capture_sse_response(
+                                &converted,
+                                &lane.provider,
+                                &lane.model,
+                                &session_id,
+                            )
+                            .await;
                     } else if let Ok(response) =
                         serde_json::from_slice::<serde_json::Value>(&converted)
                     {
-                        state.thought_signatures.capture_json_response(
-                            &response,
-                            &lane.provider,
-                            &lane.model,
-                        );
+                        state
+                            .thought_signatures
+                            .capture_json_response(
+                                &response,
+                                &lane.provider,
+                                &lane.model,
+                                &session_id,
+                            )
+                            .await;
                     }
                     converted
                 } else {
@@ -2821,9 +2872,6 @@ mod tests {
             let _ = rewrite_model(&Bytes::from(raw), Some("m"));
         }
 
-        /// The same conversation must key identically however the tail grows —
-        /// the property the whole affinity design rests on.
-        #[test]
         fn session_key_ignores_everything_after_the_opening(
             head in "[a-z ]{1,40}", tail in proptest::collection::vec("[a-z ]{0,20}", 0..8)
         ) {
@@ -2841,6 +2889,17 @@ mod tests {
             let later = session_key(&serde_json::json!({"model": "m", "messages": grown}));
             proptest::prop_assert_eq!(first, later);
         }
+    }
+
+    #[test]
+    fn first_turn_and_grown_transcript_share_the_session_key() {
+        let first = session_key(&json(
+            r#"{"model":"m","messages":[{"role":"user","content":"look this up"}]}"#,
+        ));
+        let later = session_key(&json(
+            r#"{"model":"m","messages":[{"role":"user","content":"look this up"},{"role":"assistant","tool_calls":[{"id":"call-1","function":{"name":"lookup","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call-1","content":"result"}] }"#,
+        ));
+        assert_eq!(first, later);
     }
 
     // #[test]

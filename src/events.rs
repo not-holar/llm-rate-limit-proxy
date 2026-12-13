@@ -73,6 +73,15 @@ pub enum SessionEvent {
     StreamError { client: String, error: String },
     /// Upstream returned 200 OK with an empty completion.
     EmptyCompletion { client: String },
+    /// Gemini tool history used Google's validator-bypass placeholder.
+    ThoughtSignatureFallbackUsed {
+        client: String,
+        lane: String,
+        provider: String,
+        model: String,
+        tool_call_id: Option<String>,
+        reason: String,
+    },
     /// Upstream returned 200 OK with non-JSON body on a buffered request.
     InvalidJson { client: String },
     /// Failed to read the buffered response body.
@@ -206,6 +215,21 @@ fn log_to_stderr(event: &SessionEvent) {
         SessionEvent::EmptyCompletion { client } => {
             eprintln!("[{client}] ⚠️ Empty completion");
         }
+        SessionEvent::ThoughtSignatureFallbackUsed {
+            client,
+            lane,
+            provider,
+            model,
+            tool_call_id,
+            reason,
+        } => {
+            let call = tool_call_id
+                .as_deref()
+                .map_or("unavailable".to_owned(), str::to_owned);
+            eprintln!(
+                "[{client}] ⚠️ Thought-signature fallback used for {lane} ({provider}/{model}); prior reasoning context may be degraded (tool_call_id: {call}, reason: {reason})"
+            );
+        }
         SessionEvent::InvalidJson { client } => {
             eprintln!(
                 "[{client}] Upstream's response StatusCode is OK(200), but the payload isn't valid JSON"
@@ -289,5 +313,22 @@ mod tests {
         assert_eq!(json["client"], "cli");
         assert_eq!(json["model"], "fast");
         assert_eq!(json["stream"], true);
+    }
+
+    #[test]
+    fn thought_signature_fallback_event_has_safe_fields() {
+        let event = SessionEvent::ThoughtSignatureFallbackUsed {
+            client: "cli".into(),
+            lane: "lane".into(),
+            provider: "google".into(),
+            model: "gemini-test".into(),
+            tool_call_id: Some("call-1".into()),
+            reason: "missing_cached_signature".into(),
+        };
+        let json = serde_json::to_value(event).expect("serialize fallback event");
+        assert_eq!(json["type"], "thought_signature_fallback_used");
+        assert_eq!(json["tool_call_id"], "call-1");
+        assert_eq!(json["reason"], "missing_cached_signature");
+        assert!(json.get("signature").is_none());
     }
 }
