@@ -583,54 +583,180 @@ fn ReliabilityView(stats: RwSignal<Stats>) -> impl IntoView {
 #[component]
 fn SettingsView() -> impl IntoView {
     let settings_data = RwSignal::new(Option::<serde_json::Value>::None);
-    let status_msg = RwSignal::new(String::new());
+    let load_error = RwSignal::new(Option::<String>::None);
 
     Effect::new(move |_| {
         leptos::task::spawn_local(async move {
-            if let Ok(resp) = gloo_net::http::Request::get("/api/settings").send().await
-                && let Ok(val) = resp.json::<serde_json::Value>().await
-            {
-                settings_data.set(Some(val));
+            match gloo_net::http::Request::get("/api/settings").send().await {
+                Ok(resp) if resp.ok() => match resp.json::<serde_json::Value>().await {
+                    Ok(val) => settings_data.set(Some(val)),
+                    Err(err) => load_error.set(Some(format!("Could not read settings: {err}"))),
+                },
+                Ok(resp) => load_error.set(Some(format!(
+                    "Could not load settings (HTTP {})",
+                    resp.status()
+                ))),
+                Err(err) => load_error.set(Some(format!("Could not load settings: {err}"))),
             }
         });
     });
 
-    let post_action = move |endpoint: &'static str, body: serde_json::Value| {
-        leptos::task::spawn_local(async move {
-            let res = gloo_net::http::Request::post(endpoint)
-                .header("content-type", "application/json")
-                .body(body.to_string())
-                .unwrap()
-                .send()
-                .await;
-            match res {
-                Ok(r) if r.ok() => status_msg.set(format!("Updated {endpoint}")),
-                Ok(r) => status_msg.set(format!("Error {}: {}", r.status(), endpoint)),
-                Err(e) => status_msg.set(format!("Request failed: {e}")),
+    view! {
+        {move || match settings_data.get() {
+            Some(data) => {
+                let providers = data.get("providers").and_then(serde_json::Value::as_array)
+                    .cloned().unwrap_or_default();
+                let provider_rows = providers.iter().map(|provider| vec![
+                    setting_text(provider.get("name")),
+                    setting_text(provider.get("base_url")),
+                    setting_text(provider.get("protocol")),
+                    provider.get("keys").and_then(serde_json::Value::as_array)
+                        .map_or_else(|| "0".to_string(), |keys| keys.len().to_string()),
+                    if provider.get("no_v1").and_then(serde_json::Value::as_bool) == Some(true) {
+                        "No".to_string()
+                    } else {
+                        "Yes".to_string()
+                    },
+                ]).collect::<Vec<_>>();
+                let key_rows = providers.iter().flat_map(|provider| {
+                    let name = setting_text(provider.get("name"));
+                    provider.get("keys").and_then(serde_json::Value::as_array)
+                        .into_iter().flatten().map(move |key| vec![
+                            name.clone(),
+                            format!("…{}", setting_text(key.get("last4"))),
+                            setting_text(key.get("rpm")),
+                            if key.get("enabled").and_then(serde_json::Value::as_bool) == Some(true) {
+                                "Enabled".to_string()
+                            } else {
+                                "Disabled".to_string()
+                            },
+                        ])
+                }).collect::<Vec<_>>();
+                let client_rows = setting_object_rows(&data, "clients", &["label", "last4", "owner"]);
+                let alias_rows = data.get("aliases").and_then(serde_json::Value::as_array)
+                    .into_iter().flatten().map(|alias| vec![
+                        setting_text(alias.get("name")),
+                        alias.get("targets").and_then(serde_json::Value::as_array)
+                            .map(|targets| targets.iter().map(|target| format!(
+                                "{}:{}", setting_text(target.get("provider")),
+                                setting_text(target.get("model"))
+                            )).collect::<Vec<_>>().join(", "))
+                            .unwrap_or_default(),
+                    ]).collect::<Vec<_>>();
+                let user_rows = setting_object_rows(&data, "users", &["username", "role"]);
+                let limit_rows = data.get("settings").and_then(serde_json::Value::as_object)
+                    .map(|settings| settings.iter().map(|(name, value)| vec![
+                        name.clone(), setting_value_text(value)
+                    ]).collect::<Vec<_>>()).unwrap_or_default();
+
+                view! {
+                    <div class="settings-grid">
+                        <SettingsTable title="Providers" columns=vec!["Name", "Base URL", "Protocol", "Keys", "/v1 prefix"]
+                            rows=provider_rows empty_message="No providers configured" />
+                        <SettingsTable title="Provider Keys" columns=vec!["Provider", "Key", "RPM", "Status"]
+                            rows=key_rows empty_message="No provider keys configured" />
+                        <SettingsTable title="Client Keys" columns=vec!["Label", "Key", "Owner"]
+                            rows=client_rows empty_message="No client keys configured" />
+                        <SettingsTable title="Model Aliases" columns=vec!["Alias", "Targets"]
+                            rows=alias_rows empty_message="No model aliases configured" />
+                        <SettingsTable title="Users" columns=vec!["Username", "Role"]
+                            rows=user_rows empty_message="No users to display" />
+                        <SettingsTable title="Runtime Settings" columns=vec!["Setting", "Value"]
+                            rows=limit_rows empty_message="No runtime settings available" />
+                    </div>
+                }.into_any()
             }
-        });
+            None => view! {
+                <div class="card-panel">
+                    <div class="card-panel-body">
+                        {move || load_error.get().unwrap_or_else(|| "Loading settings…".to_string())}
+                    </div>
+                </div>
+            }.into_any(),
+        }}
+    }
+}
+
+#[component]
+fn SettingsTable(
+    title: &'static str,
+    columns: Vec<&'static str>,
+    rows: Vec<Vec<String>>,
+    empty_message: &'static str,
+) -> impl IntoView {
+    let column_count = columns.len();
+    let body = if rows.is_empty() {
+        view! {
+            <tbody><tr><td colspan=column_count>{empty_message}</td></tr></tbody>
+        }
+        .into_any()
+    } else {
+        view! {
+            <tbody>
+                <For
+                    each=move || rows.clone()
+                    key=|row| row.join("\u{1f}")
+                    children=move |row| view! {
+                        <tr>
+                            {row.into_iter().map(|value| view! { <td>{value}</td> }).collect_view()}
+                        </tr>
+                    }
+                />
+            </tbody>
+        }
+        .into_any()
     };
 
     view! {
         <div class="card-panel">
             <div class="card-panel-head">
-                <div class="card-panel-title">"Settings & Management"</div>
-                <span class="mono" style="color: var(--ink-secondary);">{move || status_msg.get()}</span>
+                <div class="card-panel-title">{title}</div>
             </div>
-            <div class="card-panel-body" style="display: grid; gap: 16px;">
-                <div style="display: flex; flex-wrap: wrap; gap: 10px;">
-                    <button class="btn btn-sm" on:click=move |_| post_action("/api/settings/providers", serde_json::json!({}))>"Providers"</button>
-                    <button class="btn btn-sm" on:click=move |_| post_action("/api/settings/provider-keys", serde_json::json!({}))>"Provider Keys"</button>
-                    <button class="btn btn-sm" on:click=move |_| post_action("/api/settings/clients", serde_json::json!({}))>"Client Keys"</button>
-                    <button class="btn btn-sm" on:click=move |_| post_action("/api/settings/aliases", serde_json::json!({}))>"Model Aliases"</button>
-                    <button class="btn btn-sm" on:click=move |_| post_action("/api/settings/users", serde_json::json!({}))>"Users"</button>
-                    <button class="btn btn-sm" on:click=move |_| post_action("/api/settings/limits", serde_json::json!({}))>"Rate Limits"</button>
-                </div>
-                <pre class="mono" style="font-size: 12px; color: var(--ink-secondary); overflow-x: auto;">
-                    {move || settings_data.get().map(|v| serde_json::to_string_pretty(&v).unwrap_or_default()).unwrap_or_else(|| "Loading settings...".to_string())}
-                </pre>
+            <div class="settings-table-scroll">
+                <table class="data-table">
+                    <thead><tr>{columns.into_iter().map(|column| view! { <th>{column}</th> }).collect_view()}</tr></thead>
+                    {body}
+                </table>
             </div>
         </div>
+    }
+}
+
+fn setting_object_rows(data: &serde_json::Value, key: &str, fields: &[&str]) -> Vec<Vec<String>> {
+    data.get(key)
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|item| {
+            fields
+                .iter()
+                .map(|field| setting_text(item.get(*field)))
+                .collect()
+        })
+        .collect()
+}
+
+fn setting_text(value: Option<&serde_json::Value>) -> String {
+    value
+        .map(setting_value_text)
+        .unwrap_or_else(|| "—".to_string())
+}
+
+fn setting_value_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Null => "—".to_string(),
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .map(setting_value_text)
+            .collect::<Vec<_>>()
+            .join(", "),
+        serde_json::Value::Object(items) => items
+            .iter()
+            .map(|(key, value)| format!("{key}: {}", setting_value_text(value)))
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => value.to_string(),
     }
 }
 
@@ -758,6 +884,25 @@ fn handle_event(sessions: RwSignal<Vec<SessionState>>, env: EventEnvelope) {
         }
         SessionEvent::StreamError { error, .. } => {
             append_log(&session, format!("[{t}] stream error: {error}"), "err");
+        }
+        SessionEvent::ThoughtSignatureFallbackUsed {
+            lane,
+            provider,
+            model,
+            tool_call_id,
+            reason,
+            ..
+        } => {
+            let call = tool_call_id
+                .as_deref()
+                .map_or("unavailable".to_owned(), |id| format!("tool_call_id={id}"));
+            append_log(
+                &session,
+                format!(
+                    "[{t}] thought-signature fallback used for {lane} ({provider}/{model}); prior reasoning context may be degraded ({call}, reason={reason})"
+                ),
+                "warn",
+            );
         }
         SessionEvent::LaneBenched {
             lane,

@@ -66,6 +66,14 @@ pub enum SessionEvent {
     EmptyCompletion {
         client: String,
     },
+    ThoughtSignatureFallbackUsed {
+        client: String,
+        lane: String,
+        provider: String,
+        model: String,
+        tool_call_id: Option<String>,
+        reason: String,
+    },
     InvalidJson {
         client: String,
     },
