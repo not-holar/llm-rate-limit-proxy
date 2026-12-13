@@ -6,9 +6,9 @@
 //! and fans the structured event out to any connected dashboard SSE clients,
 //! keeping terminal output and the live UI in sync.
 
-use core::fmt::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use axum::http::StatusCode;
 use serde::Serialize;
 use tokio::sync::broadcast;
 
@@ -146,7 +146,8 @@ impl Broadcast {
     /// Log the event to stderr (when applicable) and broadcast it to all active
     /// dashboard subscribers.
     pub fn send(&self, session_id: impl Into<String>, event: SessionEvent) {
-        log_to_stderr(&event);
+        eprintln!("{event}");
+
         let envelope = EventEnvelope {
             ts: unix_millis(),
             session_id: session_id.into(),
@@ -166,126 +167,172 @@ fn unix_millis() -> u64 {
 }
 
 #[allow(clippy::too_many_lines)]
-fn log_to_stderr(event: &SessionEvent) {
-    match event {
-        SessionEvent::RequestStarted { .. } | SessionEvent::AttemptStarted { .. } => {}
-        SessionEvent::UnknownModel { client, model } => {
-            eprintln!("[{client}] Virtual model not found: {model}");
-        }
-        SessionEvent::WaitingForSlot { client, .. } => {
-            eprintln!("\n[{client}] Waiting for rate_slot");
-        }
-        SessionEvent::NoPermit { client } => {
-            eprintln!("[{client}] Couldn't get a permit. Will retry in 10s.");
-        }
-        SessionEvent::Sleeping {
-            client,
-            lane,
-            duration,
-        } => {
-            eprintln!(
-                "\n[{client}] 💤 Sleeping for {duration} until the closest model-key-provider combination ({lane}) is available again"
-            );
-        }
-        SessionEvent::WokeUp { client } => {
-            eprintln!("[{client}] ☕☀️ Done sleeping");
-        }
-        SessionEvent::TryingLane { client, lane } => {
-            eprintln!("[{client}] Trying {lane}");
-        }
-        SessionEvent::SendingUpstream { client } => {
-            eprintln!("[{client}] Sending request upstream");
-        }
-        SessionEvent::UpstreamError { client, error } => {
-            eprintln!("[{client}] ⚠️ Hit an error: {error}");
-        }
-        SessionEvent::ResponseHeaders {
-            client,
-            status,
-            mode,
-        } => {
-            eprintln!("[{client}] Got response. Status: {status}. Starting {mode} path");
-        }
-        SessionEvent::StreamDry { client } => {
-            eprintln!("[{client}] SSE stream went dry (no activity/heartbeats for 2 minutes)");
-        }
-        SessionEvent::StreamError { client, error } => {
-            eprintln!("[{client}] ⚠️ Response stream error: {error}");
-        }
-        SessionEvent::EmptyCompletion { client } => {
-            eprintln!("[{client}] ⚠️ Empty completion");
-        }
-        SessionEvent::ThoughtSignatureFallbackUsed {
-            client,
-            lane,
-            provider,
-            model,
-            tool_call_id,
-            reason,
-        } => {
-            let call = tool_call_id
-                .as_deref()
-                .map_or("unavailable".to_owned(), str::to_owned);
-            eprintln!(
-                "[{client}] ⚠️ Thought-signature fallback used for {lane} ({provider}/{model}); prior reasoning context may be degraded (tool_call_id: {call}, reason: {reason})"
-            );
-        }
-        SessionEvent::InvalidJson { client } => {
-            eprintln!(
-                "[{client}] Upstream's response StatusCode is OK(200), but the payload isn't valid JSON"
-            );
-        }
-        SessionEvent::PayloadError { client, error } => {
-            eprintln!("[{client}] Couldn't load response payload:\n{error}");
-        }
-        SessionEvent::LaneBenched {
-            client,
-            lane,
-            duration,
-            status,
-        } => {
-            eprintln!("[{client}]  ✋ Benched {lane} for {duration}   Status: {status}");
-        }
-        SessionEvent::LaneSoftExcluded {
-            client,
-            lane,
-            status,
-        } => {
-            eprintln!("[{client}] 🚫 Lane ({lane}) soft-excluded, Status {status}");
-        }
-        SessionEvent::SseMismatch {
-            client,
-            client_is_sse,
-            upstream_is_sse,
-        } => {
-            eprintln!(
-                "[{client}] ⚠️ client_is_sse ({client_is_sse}) does not match upstream_is_sse ({upstream_is_sse}). This will most likely cause issues."
-            );
-            if *client_is_sse {
-                eprintln!("[{client}] Consider disabling streaming mode in your client.");
-            } else {
-                eprintln!("[{client}] This is upstream's fault as the client didn't request SSE.");
+impl core::fmt::Display for SessionEvent {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            SessionEvent::RequestStarted { .. } | SessionEvent::AttemptStarted { .. } => {}
+            SessionEvent::UnknownModel { client, model } => {
+                write!(f, "[{client}] Virtual model not found: {model}")?;
+            }
+            SessionEvent::WaitingForSlot { client, .. } => {
+                write!(f, "\n[{client}] Waiting for rate_slot")?;
+            }
+            SessionEvent::NoPermit { client } => {
+                write!(f, "[{client}] Couldn't get a permit. Will retry in 10s.")?;
+            }
+            SessionEvent::Sleeping {
+                client,
+                lane,
+                duration,
+            } => {
+                write!(
+                    f,
+                    "\n[{client}] 💤 Sleeping for {duration} until the closest model-key-provider combination ({lane}) is available again"
+                )?;
+            }
+            SessionEvent::WokeUp { client } => {
+                write!(f, "[{client}] ☕☀️ Done sleeping")?;
+            }
+            SessionEvent::TryingLane { client, lane } => {
+                write!(f, "[{client}] Trying {lane}")?;
+            }
+            SessionEvent::SendingUpstream { client } => {
+                write!(f, "[{client}] Sending request upstream")?;
+            }
+            SessionEvent::UpstreamError { client, error } => {
+                write!(f, "[{client}] ⚠️ Hit an error: {error}")?;
+            }
+            SessionEvent::ResponseHeaders {
+                client,
+                status,
+                mode,
+            } => {
+                write!(
+                    f,
+                    "[{client}] Got response. Status: {status}. Starting {mode} path",
+                    status = StatusCode::from_u16(*status)
+                        .as_ref()
+                        .map(StatusCode::to_string)
+                        .unwrap_or(status.to_string())
+                )?;
+            }
+            SessionEvent::StreamDry { client } => {
+                write!(
+                    f,
+                    "[{client}] SSE stream went dry (no activity/heartbeats for 2 minutes)"
+                )?;
+            }
+            SessionEvent::StreamError { client, error } => {
+                write!(f, "[{client}] ⚠️ Response stream error: {error}")?;
+            }
+            SessionEvent::EmptyCompletion { client } => {
+                write!(f, "[{client}] ⚠️ Empty completion")?;
+            }
+            SessionEvent::ThoughtSignatureFallbackUsed {
+                client,
+                lane,
+                provider,
+                model,
+                tool_call_id,
+                reason,
+            } => {
+                let call = tool_call_id
+                    .as_deref()
+                    .map_or("unavailable".to_owned(), str::to_owned);
+                write!(
+                    f,
+                    "[{client}] ⚠️ Thought-signature fallback used for {lane} ({provider}/{model}); prior reasoning context may be degraded (tool_call_id: {call}, reason: {reason})"
+                )?;
+            }
+            SessionEvent::InvalidJson { client } => {
+                write!(
+                    f,
+                    "[{client}] Upstream's response StatusCode is OK(200), but the payload isn't valid JSON"
+                )?;
+            }
+            SessionEvent::PayloadError { client, error } => {
+                write!(f, "[{client}] Couldn't load response payload:\n{error}")?;
+            }
+            SessionEvent::LaneBenched {
+                client,
+                lane,
+                duration,
+                status,
+            } => {
+                write!(
+                    f,
+                    "[{client}]  ✋ Benched {lane} for {duration}   Status: {status}",
+                    status = StatusCode::from_u16(*status)
+                        .as_ref()
+                        .map(StatusCode::to_string)
+                        .unwrap_or(status.to_string())
+                )?;
+            }
+            SessionEvent::LaneSoftExcluded {
+                client,
+                lane,
+                status,
+            } => {
+                write!(
+                    f,
+                    "[{client}] 🚫 Lane ({lane}) soft-excluded, Status {status}",
+                    status = StatusCode::from_u16(*status)
+                        .as_ref()
+                        .map(StatusCode::to_string)
+                        .unwrap_or(status.to_string())
+                )?;
+            }
+            SessionEvent::SseMismatch {
+                client,
+                client_is_sse,
+                upstream_is_sse,
+            } => {
+                write!(
+                    f,
+                    "[{client}] ⚠️ client_is_sse ({client_is_sse}) does not match upstream_is_sse ({upstream_is_sse}). This will most likely cause issues."
+                )?;
+                if *client_is_sse {
+                    write!(
+                        f,
+                        "[{client}] Consider disabling streaming mode in your client."
+                    )?;
+                } else {
+                    write!(
+                        f,
+                        "[{client}] This is upstream's fault as the client didn't request SSE."
+                    )?;
+                }
+            }
+            SessionEvent::RequestCompleted {
+                client,
+                status,
+                model,
+                target_model,
+                key,
+                path,
+                duration,
+            } => {
+                let key_str = key.as_deref().unwrap_or("");
+
+                let status_suffix = if *status == 200 { "💚" } else { "" };
+                let target_suffix = if let Some(target_model) = target_model {
+                    format!(" -> \"{target_model}\"")
+                } else {
+                    String::new()
+                };
+
+                let status = StatusCode::from_u16(*status)
+                    .as_ref()
+                    .map(StatusCode::to_string)
+                    .unwrap_or(status.to_string());
+
+                write!(
+                    f,
+                    "[{client}] 📨  Status: {status}{status_suffix}   API key: {key_str}   Model: \"{model}\"{target_suffix}   Path: {path} ({duration})"
+                )?;
             }
         }
-        SessionEvent::RequestCompleted {
-            client,
-            status,
-            model,
-            target_model,
-            key,
-            path,
-            duration,
-        } => {
-            let mut target_suffix = String::new();
-            if let Some(target) = target_model {
-                let _ = write!(target_suffix, " -> \"{target}\"");
-            }
-            let ok_mark = if *status == 200 { "💚" } else { "" };
-            let key_str = key.as_deref().unwrap_or("");
-            eprintln!(
-                "[{client}] 📨  Status: {status}{ok_mark}   API key: {key_str}   Model: \"{model}\"{target_suffix}   Path: {path} ({duration})"
-            );
-        }
+        Ok(())
     }
 }
 
