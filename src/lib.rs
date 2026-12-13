@@ -13,6 +13,7 @@ pub mod proxy;
 pub mod settings;
 pub mod setup;
 pub mod std_io;
+pub(crate) mod thought_signatures;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -71,6 +72,8 @@ pub struct AppState {
     pub history: Arc<history::History>,
     /// Live session event broadcaster (terminal logs + dashboard SSE).
     pub events: events::Broadcast,
+    /// Opaque Gemini tool-call thought signatures, retained across restarts.
+    pub(crate) thought_signatures: Arc<thought_signatures::ThoughtSignatures>,
     /// Monotonic counter for fallback `r-{id}` session IDs when a request has
     /// no conversation hash.
     pub request_id: AtomicU64,
@@ -397,6 +400,9 @@ pub async fn run() {
     // Deliberately not covered by history retention: a lifetime total that gets
     // pruned is not a lifetime total.
     let ledger = Arc::new(ledger::Ledger::load(Some(data_dir.join("usage.json"))));
+    let thought_signatures = Arc::new(thought_signatures::ThoughtSignatures::load(Some(
+        data_dir.join("thought-signatures.jsonl"),
+    )));
 
     // Undocumented test knob; 60s is the contract. Lets pacing tests run fast.
     let provider_window = env_or("LLM_RATE_LIMIT_PROXY_PROVIDER_WINDOW_MS", "")
@@ -430,6 +436,7 @@ pub async fn run() {
         metrics: metrics::Metrics::default(),
         history,
         events: events::Broadcast::new(),
+        thought_signatures,
         request_id: AtomicU64::new(1),
     });
 

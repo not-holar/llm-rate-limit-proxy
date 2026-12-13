@@ -207,6 +207,64 @@ pub async fn start_echo_mock() -> String {
     format!("http://127.0.0.1:{port}")
 }
 
+/// A Gemini-compatible mock that returns a signed tool call, then records the
+/// next request so the proxy's signature restoration can be verified.
+pub async fn start_thought_signature_mock() -> (String, Arc<Mutex<Vec<serde_json::Value>>>) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let captured = requests.clone();
+    let count = Arc::new(AtomicUsize::new(0));
+    let counter = count.clone();
+    let app = axum::Router::new().route(
+        "/{*rest}",
+        axum::routing::any(move |body: axum::body::Bytes| {
+            let captured = captured.clone();
+            let counter = counter.clone();
+            async move {
+                if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&body) {
+                    captured.lock().unwrap().push(value);
+                }
+                let response = if counter.fetch_add(1, Ordering::Relaxed) == 0 {
+                    serde_json::json!({
+                        "choices": [{
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": null,
+                                "tool_calls": [{
+                                    "id": "call-1",
+                                    "type": "function",
+                                    "function": {"name": "lookup", "arguments": "{}"},
+                                    "extra_content": {
+                                        "google": {"thought_signature": "encrypted-signature"}
+                                    }
+                                }]
+                            },
+                            "finish_reason": "tool_calls"
+                        }]
+                    })
+                } else {
+                    serde_json::json!({
+                        "choices": [{
+                            "message": {"role": "assistant", "content": "done"},
+                            "finish_reason": "stop"
+                        }]
+                    })
+                };
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    axum::Json(response),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://127.0.0.1:{port}"), requests)
+}
+
 /// A mock provider that reports which API key served the request, so a test can
 /// observe routing decisions (affinity, spillover) instead of inferring them.
 pub async fn start_key_reporting_mock() -> String {

@@ -451,7 +451,9 @@ fn build_request(
         rb = rb.header(n, v);
     }
     match permit.protocol {
-        Protocol::OpenAi => rb.header("authorization", format!("Bearer {}", permit.key)),
+        Protocol::OpenAi | Protocol::OpenAiGemini => {
+            rb.header("authorization", format!("Bearer {}", permit.key))
+        }
         // Anthropic authenticates with `x-api-key` and requires a version on every
         // request. A client that sent its own version keeps it: that header pins
         // the response shape it is prepared to parse, which is its call, not ours.
@@ -527,7 +529,9 @@ async fn fetch_catalog(
         if permit.no_v1 { "" } else { "/v1" }
     ));
     let rb = match permit.protocol {
-        Protocol::OpenAi => rb.header("authorization", format!("Bearer {}", permit.key)),
+        Protocol::OpenAi | Protocol::OpenAiGemini => {
+            rb.header("authorization", format!("Bearer {}", permit.key))
+        }
         Protocol::Anthropic => rb
             .header("x-api-key", permit.key.as_str())
             .header("anthropic-version", ANTHROPIC_VERSION),
@@ -980,6 +984,13 @@ async fn handle_core(
         );
 
         let out_body = rewrite_model(&request_body, Some(lane.model.as_str()));
+        let out_body = if lane.protocol == Protocol::OpenAiGemini {
+            state
+                .thought_signatures
+                .prepare_request(&out_body, &lane.provider, &lane.model)
+        } else {
+            out_body
+        };
         let upstream_at = Instant::now();
 
         state.events.send(
@@ -1157,7 +1168,7 @@ async fn handle_core(
                             // );
 
                             // API signaled that we're successfully done
-                            if (lane.protocol == Protocol::OpenAi && data == "[DONE]")
+                            if (lane.protocol.is_openai_compatible() && data == "[DONE]")
                                 || (lane.protocol == Protocol::Anthropic
                                     && maybe_json
                                         .as_ref()
@@ -1178,7 +1189,7 @@ async fn handle_core(
 
                                 break Ok(buffer.freeze());
                             // Mid-stream error
-                            } else if (lane.protocol == Protocol::OpenAi
+                            } else if (lane.protocol.is_openai_compatible()
                                 && maybe_json
                                     .as_ref()
                                     .and_then(|x| x.pointer("/error"))
@@ -1307,6 +1318,23 @@ async fn handle_core(
         match payload {
             // All is well, forward to the client
             Ok(payload) => {
+                if lane.protocol == Protocol::OpenAiGemini {
+                    if upstream_is_sse {
+                        state.thought_signatures.capture_sse_response(
+                            &payload,
+                            &lane.provider,
+                            &lane.model,
+                        );
+                    } else if let Ok(response) =
+                        serde_json::from_slice::<serde_json::Value>(&payload)
+                    {
+                        state.thought_signatures.capture_json_response(
+                            &response,
+                            &lane.provider,
+                            &lane.model,
+                        );
+                    }
+                }
                 let _ = state.metrics.record_latency(
                     &virtual_model,
                     u64::try_from(
@@ -1349,7 +1377,7 @@ async fn handle_core(
             // Something went wrong, retry, but take action accordingly first
             Err(maybe_error_json) => {
                 let json_status = match lane.protocol {
-                    Protocol::OpenAi => maybe_error_json
+                    Protocol::OpenAi | Protocol::OpenAiGemini => maybe_error_json
                         .as_ref()
                         .and_then(|x| x.pointer("/error/code").or_else(|| x.pointer("/code")))
                         .and_then(serde_json::Value::as_u64),
@@ -1373,7 +1401,7 @@ async fn handle_core(
                 };
 
                 let json_retry_after = match lane.protocol {
-                    Protocol::OpenAi => maybe_error_json
+                    Protocol::OpenAi | Protocol::OpenAiGemini => maybe_error_json
                         .as_ref()
                         .and_then(|x| {
                             x.pointer("/error/details")

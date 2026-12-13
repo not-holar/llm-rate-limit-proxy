@@ -106,12 +106,21 @@ pub enum Protocol {
     #[serde(rename = "openai")]
     #[default]
     OpenAi,
+    /// Google's OpenAI-compatible endpoint, with Gemini thought signatures.
+    #[serde(rename = "openai-gemini")]
+    OpenAiGemini,
     /// `POST /v1/messages` with `x-api-key` and `anthropic-version`.
     #[serde(rename = "anthropic")]
     Anthropic,
 }
 
 impl Protocol {
+    /// Whether this protocol uses OpenAI-compatible routes and authentication.
+    #[must_use]
+    pub const fn is_openai_compatible(self) -> bool {
+        matches!(self, Protocol::OpenAi | Protocol::OpenAiGemini)
+    }
+
     /// The protocol a client is speaking, inferred from the route it called.
     /// Anthropic's surface is `/v1/messages`; everything else is OpenAI-shaped.
     #[must_use]
@@ -390,6 +399,22 @@ mod tests {
     #[test]
     fn superuser_found() {
         assert_eq!(sample().superuser().unwrap().username, "admin");
+    }
+
+    #[test]
+    fn protocol_serde_keeps_openai_default_and_gemini_value() {
+        assert_eq!(
+            serde_json::to_string(&Protocol::default()).unwrap(),
+            "\"openai\""
+        );
+        assert_eq!(
+            serde_json::from_str::<Protocol>("\"openai-gemini\"").unwrap(),
+            Protocol::OpenAiGemini
+        );
+        assert_eq!(
+            serde_json::from_str::<Protocol>("\"openai\"").unwrap(),
+            Protocol::OpenAi
+        );
     }
 }
 

@@ -27,6 +27,7 @@ const SETUP_HTML: &str = r#"<!doctype html><meta charset=utf-8>
   <p><input name=api_key placeholder="Provider API key"></p>
   <p><select name=protocol>
     <option value=openai>OpenAI-compatible &mdash; /v1/chat/completions</option>
+    <option value=openai-gemini>OpenAI (Gemini) &mdash; with thought signatures</option>
     <option value=anthropic>Anthropic &mdash; /v1/messages</option>
   </select></p>
   <p><button type=submit>Finish setup</button></p>

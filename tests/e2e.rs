@@ -121,6 +121,99 @@ async fn proxies_keyed_request_through_to_provider() {
 }
 
 #[tokio::test]
+async fn gemini_protocol_restores_stripped_tool_call_signature() {
+    use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
+    use llm_rate_limit_proxy::config::{
+        Alias, AliasTarget, Protocol, Provider, ProviderKey, Role, STORE_VERSION, Settings,
+        StoredConfig, User,
+    };
+
+    let (mock, requests) = support::start_thought_signature_mock().await;
+    let (secret, client_rec) = new_client_key("test", "admin");
+    let store = StoredConfig {
+        version: STORE_VERSION,
+        users: vec![User {
+            username: "admin".into(),
+            pw_hash: hash_password("password123"),
+            role: Role::Superuser,
+        }],
+        providers: vec![Provider {
+            name: "gemini".into(),
+            base_url: mock,
+            protocol: Protocol::OpenAiGemini,
+            keys: vec![ProviderKey {
+                key: "provider-key".into(),
+                enabled: true,
+                rpm: 40,
+                owner: "admin".into(),
+            }],
+            no_v1: false,
+        }],
+        clients: vec![client_rec],
+        aliases: vec![Alias {
+            name: "gemini-alias".into(),
+            targets: vec![AliasTarget {
+                provider: "gemini".into(),
+                model: "gemini-3".into(),
+            }],
+        }],
+        settings: Settings::default(),
+    };
+    let server = Server::start_seeded(&store, &[]).await;
+
+    let first = server
+        .client
+        .post(format!("{}/v1/chat/completions", server.base_url))
+        .header("authorization", format!("Bearer {secret}"))
+        .json(&serde_json::json!({
+            "model": "gemini-alias",
+            "messages": [{"role": "user", "content": "look this up"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), 200);
+    let first_body: serde_json::Value = first.json().await.unwrap();
+    assert_eq!(
+        first_body
+            .pointer("/choices/0/message/tool_calls/0/extra_content/google/thought_signature"),
+        Some(&serde_json::json!("encrypted-signature"))
+    );
+
+    let second = server
+        .client
+        .post(format!("{}/v1/chat/completions", server.base_url))
+        .header("authorization", format!("Bearer {secret}"))
+        .json(&serde_json::json!({
+            "model": "gemini-alias",
+            "messages": [
+                {"role": "user", "content": "look this up"},
+                {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "call-1",
+                        "type": "function",
+                        "function": {"name": "lookup", "arguments": "{}"}
+                    }]
+                },
+                {"role": "tool", "tool_call_id": "call-1", "content": "result"}
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second.status(), 200);
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].pointer("/messages/1/tool_calls/0/extra_content/google/thought_signature"),
+        Some(&serde_json::json!("encrypted-signature"))
+    );
+}
+
+#[tokio::test]
 async fn proxy_rejects_missing_key() {
     let mock = support::start_mock_upstream().await;
     let s = Server::start().await;
