@@ -154,6 +154,7 @@ impl Server {
         provider: &str,
         base_url: &str,
         api_key: &str,
+        model: &str,
     ) -> String {
         let body = self
             .complete_wizard(username, password, provider, base_url, api_key)
@@ -161,6 +162,25 @@ impl Server {
             .text()
             .await
             .unwrap();
+        let login = self.login(username, password).await;
+        assert_eq!(login.status(), 303);
+        let alias = self
+            .client
+            .post(format!("{}/api/settings/aliases", self.base_url))
+            .json(&serde_json::json!({
+                "action": "upsert",
+                "name": model,
+                "targets": [{"provider": provider, "model": model}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            alias.status(),
+            200,
+            "alias setup: {}",
+            alias.text().await.unwrap()
+        );
         let start = body.find("<pre>").expect("client key in setup page") + "<pre>".len();
         let end = start + body[start..].find("</pre>").expect("closing </pre>");
         body[start..end].to_string()
@@ -317,7 +337,7 @@ pub async fn start_benching_mock(
                     counter.fetch_add(1, Ordering::Relaxed);
                     return (
                         axum::http::StatusCode::TOO_MANY_REQUESTS,
-                        [(axum::http::header::RETRY_AFTER, "5")],
+                        [(axum::http::header::RETRY_AFTER, "30")],
                         r#"{"error":"rate limited"}"#,
                     )
                         .into_response();

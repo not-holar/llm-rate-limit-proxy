@@ -121,14 +121,44 @@ impl Protocol {
         matches!(self, Protocol::OpenAi | Protocol::OpenAiGemini)
     }
 
-    /// The protocol a client is speaking, inferred from the route it called.
+    /// The easily-discernible protocol shape (`Anthropic` vs `OpenAI`).
+    #[must_use]
+    pub fn shape(&self) -> ProtocolShape {
+        ProtocolShape::from(self)
+    }
+}
+
+/// Coarse, easily-discernible protocol shape (`Anthropic` vs `OpenAI`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProtocolShape {
+    Anthropic,
+    OpenAI,
+}
+
+impl From<Protocol> for ProtocolShape {
+    fn from(p: Protocol) -> Self {
+        match p {
+            Protocol::OpenAi | Protocol::OpenAiGemini => ProtocolShape::OpenAI,
+            Protocol::Anthropic => ProtocolShape::Anthropic,
+        }
+    }
+}
+
+impl From<&Protocol> for ProtocolShape {
+    fn from(p: &Protocol) -> Self {
+        Self::from(*p)
+    }
+}
+
+impl ProtocolShape {
+    /// The protocol shape a client is speaking, inferred from the route it called.
     /// Anthropic's surface is `/v1/messages`; everything else is OpenAI-shaped.
     #[must_use]
     pub fn of_route(route: &str) -> Self {
         if route == "/v1/messages" || route.starts_with("/v1/messages/") {
-            Protocol::Anthropic
+            ProtocolShape::Anthropic
         } else {
-            Protocol::OpenAi
+            ProtocolShape::OpenAI
         }
     }
 }

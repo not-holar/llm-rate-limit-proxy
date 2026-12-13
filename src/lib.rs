@@ -274,7 +274,8 @@ async fn security_headers(req: axum::extract::Request, next: axum::middleware::N
         "content-security-policy",
         HeaderValue::from_static(
             "default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; \
-             script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; connect-src 'self'; frame-ancestors 'none'; \
+             script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; connect-src 'self'; \
+             font-src 'self'; manifest-src 'self'; frame-ancestors 'none'; \
              base-uri 'none'; form-action 'self'",
         ),
     );

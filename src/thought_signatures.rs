@@ -16,8 +16,6 @@ const SKIP_VALIDATOR: &str = "skip_thought_signature_validator";
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 struct SignatureKey {
-    provider: String,
-    model: String,
     #[serde(default)]
     session: String,
     tool_call_id: String,
@@ -142,16 +140,8 @@ impl ThoughtSignatures {
     }
 
     #[must_use]
-    pub(crate) async fn get(
-        &self,
-        provider: &str,
-        model: &str,
-        session: &str,
-        tool_call_id: &str,
-    ) -> Option<String> {
+    pub(crate) async fn get(&self, session: &str, tool_call_id: &str) -> Option<String> {
         let key = SignatureKey {
-            provider: provider.to_owned(),
-            model: model.to_owned(),
             session: session.to_owned(),
             tool_call_id: tool_call_id.to_owned(),
         };
@@ -163,8 +153,6 @@ impl ThoughtSignatures {
 
     pub(crate) async fn remember(
         &self,
-        provider: &str,
-        model: &str,
         session: &str,
         tool_call_id: &str,
         signature: &str,
@@ -174,14 +162,11 @@ impl ThoughtSignatures {
         }
 
         let key = SignatureKey {
-            provider: provider.to_owned(),
-            model: model.to_owned(),
             session: session.to_owned(),
             tool_call_id: tool_call_id.to_owned(),
         };
         let mut entries = self.entries.write().await;
         let now = now_secs();
-        prune_entries(&mut entries, now);
         entries.insert(
             key.clone(),
             SignatureEntry {
@@ -197,13 +182,7 @@ impl ThoughtSignatures {
     }
 
     #[must_use]
-    pub(crate) async fn prepare_request(
-        &self,
-        body: &Bytes,
-        provider: &str,
-        model: &str,
-        session: &str,
-    ) -> PrepareResult {
+    pub(crate) async fn prepare_request(&self, body: &Bytes, session: &str) -> PrepareResult {
         let Ok(mut request) = serde_json::from_slice::<Value>(body) else {
             return PrepareResult {
                 body: body.clone(),
@@ -251,9 +230,13 @@ impl ThoughtSignatures {
                 }
                 let id = tool_call.pointer("/id").and_then(Value::as_str);
                 let resolved = match id {
-                    Some(id) => self.get(provider, model, session, id).await,
+                    Some(id) => self.get(session, id).await,
                     None => None,
                 };
+                eprintln!(
+                    "[debug] thought_signature lookup: session={session:?}, tool_call_id={id:?}, found={}",
+                    resolved.is_some()
+                );
                 let fallback_used_for_call = resolved.is_none();
                 let signature = resolved
                     .clone()
@@ -287,26 +270,14 @@ impl ThoughtSignatures {
         }
     }
 
-    pub(crate) async fn capture_json_response(
-        &self,
-        response: &Value,
-        provider: &str,
-        model: &str,
-        session: &str,
-    ) {
+    pub(crate) async fn capture_json_response(&self, response: &Value, session: &str) {
         let mut collector = SignatureCollector::default();
         collector.observe(response);
         collector.observe_native(response);
-        collector.store(self, provider, model, session).await;
+        collector.store(self, session).await;
     }
 
-    pub(crate) async fn capture_sse_response(
-        &self,
-        response: &Bytes,
-        provider: &str,
-        model: &str,
-        session: &str,
-    ) {
+    pub(crate) async fn capture_sse_response(&self, response: &Bytes, session: &str) {
         let mut collector = SignatureCollector::default();
         let text = String::from_utf8_lossy(response);
         for event in text.split("\n\n") {
@@ -328,7 +299,7 @@ impl ThoughtSignatures {
                 collector.observe_native(&value);
             }
         }
-        collector.store(self, provider, model, session).await;
+        collector.store(self, session).await;
     }
 
     async fn persist(&self) -> io::Result<()> {
@@ -455,7 +426,7 @@ impl SignatureCollector {
         }
     }
 
-    async fn store(self, cache: &ThoughtSignatures, provider: &str, model: &str, session: &str) {
+    async fn store(self, cache: &ThoughtSignatures, session: &str) {
         let mut first_call_by_choice = HashMap::new();
         for &(choice_index, call_index) in self.calls.keys() {
             first_call_by_choice
@@ -474,9 +445,7 @@ impl SignatureCollector {
                     .flatten()
             });
             if let Some(signature) = signature
-                && let Err(error) = cache
-                    .remember(provider, model, session, &id, &signature)
-                    .await
+                && let Err(error) = cache.remember(session, &id, &signature).await
             {
                 eprintln!("failed to persist Gemini thought signature: {error}");
             }
@@ -523,13 +492,14 @@ fn prune_entries(entries: &mut HashMap<SignatureKey, SignatureEntry>, now: u64) 
     entries.retain(|_, entry| entry.stored_at >= cutoff);
 
     if entries.len() > MAX_ENTRIES {
+        let excess = entries.len() - MAX_ENTRIES;
         let mut oldest: Vec<_> = entries
             .values()
             .map(|entry| (entry.stored_at, entry.key.clone()))
             .collect();
-        oldest.sort_unstable_by_key(|(stored_at, _)| *stored_at);
-        for (_, key) in oldest.into_iter().take(entries.len() - MAX_ENTRIES) {
-            entries.remove(&key);
+        oldest.select_nth_unstable_by_key(excess - 1, |(stored_at, _)| *stored_at);
+        for (_, key) in &oldest[..excess] {
+            entries.remove(key);
         }
     }
 
@@ -555,23 +525,14 @@ mod tests {
         });
         let cache = ThoughtSignatures::with_store(store.clone()).await;
         cache
-            .remember("provider", "model", "session", "call-1", "opaque-token")
+            .remember("session", "call-1", "opaque-token")
             .await
             .unwrap();
 
         let reload = ThoughtSignatures::with_store(store).await;
         assert_eq!(
-            reload
-                .get("provider", "model", "session", "call-1")
-                .await
-                .as_deref(),
+            reload.get("session", "call-1").await.as_deref(),
             Some("opaque-token")
-        );
-        assert_eq!(
-            reload
-                .get("provider", "other-model", "session", "call-1")
-                .await,
-            None
         );
     }
 
@@ -581,16 +542,13 @@ mod tests {
         let path = dir.path().join("thought-signatures.jsonl");
         let cache = ThoughtSignatures::load(Some(path.clone())).await;
         cache
-            .remember("provider", "model", "session", "call-1", "opaque-token")
+            .remember("session", "call-1", "opaque-token")
             .await
             .unwrap();
 
         let reload = ThoughtSignatures::load(Some(path)).await;
         assert_eq!(
-            reload
-                .get("provider", "model", "session", "call-1")
-                .await
-                .as_deref(),
+            reload.get("session", "call-1").await.as_deref(),
             Some("opaque-token")
         );
     }
@@ -599,8 +557,6 @@ mod tests {
     fn prunes_expired_entries_and_enforces_cap() {
         let mut entries = HashMap::new();
         let old_key = SignatureKey {
-            provider: "p".into(),
-            model: "m".into(),
             session: "session".into(),
             tool_call_id: "old".into(),
         };
@@ -614,8 +570,6 @@ mod tests {
         );
         for index in 0..=MAX_ENTRIES {
             let key = SignatureKey {
-                provider: "p".into(),
-                model: "m".into(),
                 session: "session".into(),
                 tool_call_id: index.to_string(),
             };
@@ -632,8 +586,6 @@ mod tests {
         assert!(prune_entries(&mut entries, RETENTION_SECS + 2));
         assert_eq!(entries.len(), MAX_ENTRIES);
         assert!(!entries.contains_key(&SignatureKey {
-            provider: "p".into(),
-            model: "m".into(),
             session: "session".into(),
             tool_call_id: "old".into(),
         }));
@@ -648,7 +600,7 @@ mod tests {
         let path = dir.path().join("thought-signatures.jsonl");
         let cache = ThoughtSignatures::load(Some(path.clone())).await;
         cache
-            .remember("provider", "model", "session", "call-1", "opaque-token")
+            .remember("session", "call-1", "opaque-token")
             .await
             .unwrap();
 
@@ -663,16 +615,14 @@ mod tests {
         });
         let cache = ThoughtSignatures::with_store(store).await;
         cache
-            .remember("provider", "model", "session", "cached", "real-signature")
+            .remember("session", "cached", "real-signature")
             .await
             .unwrap();
         let request = Bytes::from(
             r#"{"messages":[{"role":"assistant","tool_calls":[{"id":"cached"}]},{"role":"assistant","tool_calls":[{"id":"missing"}]}]}"#,
         );
 
-        let prepared = cache
-            .prepare_request(&request, "provider", "model", "session")
-            .await;
+        let prepared = cache.prepare_request(&request, "session").await;
         let value: Value = serde_json::from_slice(&prepared.body).unwrap();
         assert_eq!(
             value.pointer("/messages/0/tool_calls/0/extra_content/google/thought_signature"),
@@ -694,9 +644,7 @@ mod tests {
             r#"{"messages":[{"role":"assistant","tool_calls":[{"type":"function","function":{"name":"read_file","arguments":"{}"}}]}]}"#,
         );
 
-        let prepared = cache
-            .prepare_request(&request, "provider", "model", "session")
-            .await;
+        let prepared = cache.prepare_request(&request, "session").await;
         let value: Value = serde_json::from_slice(&prepared.body).unwrap();
         assert_eq!(
             value.pointer("/messages/0/tool_calls/0/extra_content/google/thought_signature"),
@@ -713,16 +661,14 @@ mod tests {
         });
         let cache = ThoughtSignatures::with_store(store).await;
         cache
-            .remember("provider", "model", "session-a", "call-1", "opaque-a")
+            .remember("session-a", "call-1", "opaque-a")
             .await
             .unwrap();
 
         let request = Bytes::from(
             r#"{"messages":[{"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"read_file","arguments":"{}"}}]}]}"#,
         );
-        let prepared = cache
-            .prepare_request(&request, "provider", "model", "session-b")
-            .await;
+        let prepared = cache.prepare_request(&request, "session-b").await;
         let value: Value = serde_json::from_slice(&prepared.body).unwrap();
         assert_eq!(
             value.pointer("/messages/0/tool_calls/0/extra_content/google/thought_signature"),
@@ -741,9 +687,7 @@ mod tests {
         let request = Bytes::from(
             r#"{"messages":[{"role":"assistant","thoughtSignature":"provided","tool_calls":[{"id":"one"},{"id":"two"}]},{"role":"assistant","tool_calls":[{"id":"three","extra_content":{"google":{"thought_signature":"already"}}}]}]}"#,
         );
-        let prepared = cache
-            .prepare_request(&request, "provider", "model", "session")
-            .await;
+        let prepared = cache.prepare_request(&request, "session").await;
         let value: Value = serde_json::from_slice(&prepared.body).unwrap();
         assert_eq!(
             value.pointer("/messages/0/tool_calls/0/extra_content/google/thought_signature"),
@@ -768,16 +712,14 @@ mod tests {
         });
         let cache = ThoughtSignatures::with_store(store).await;
         cache
-            .remember("provider", "model", "session", "first", "real-signature")
+            .remember("session", "first", "real-signature")
             .await
             .unwrap();
         let request = Bytes::from(
             r#"{"messages":[{"role":"assistant","tool_calls":[{"id":"first"},{"id":"second"}]}]}"#,
         );
 
-        let prepared = cache
-            .prepare_request(&request, "provider", "model", "session")
-            .await;
+        let prepared = cache.prepare_request(&request, "session").await;
         let value: Value = serde_json::from_slice(&prepared.body).unwrap();
         assert_eq!(
             value.pointer("/messages/0/tool_calls/0/extra_content/google/thought_signature"),
@@ -797,24 +739,18 @@ mod tests {
         let cache = Arc::new(ThoughtSignatures::with_store(store).await);
 
         let (first, second) = tokio::join!(
-            cache.remember("provider", "model", "session", "first", "sig-one"),
-            cache.remember("provider", "model", "session", "second", "sig-two")
+            cache.remember("session", "first", "sig-one"),
+            cache.remember("session", "second", "sig-two")
         );
         first.unwrap();
         second.unwrap();
 
         assert_eq!(
-            cache
-                .get("provider", "model", "session", "first")
-                .await
-                .as_deref(),
+            cache.get("session", "first").await.as_deref(),
             Some("sig-one")
         );
         assert_eq!(
-            cache
-                .get("provider", "model", "session", "second")
-                .await
-                .as_deref(),
+            cache.get("session", "second").await.as_deref(),
             Some("sig-two")
         );
     }
@@ -835,22 +771,12 @@ mod tests {
                 }]}
             }]
         });
-        cache
-            .capture_json_response(&native, "provider", "model", "session")
-            .await;
+        cache.capture_json_response(&native, "session").await;
         assert_eq!(
-            cache
-                .get("provider", "model", "session", "call-native")
-                .await
-                .as_deref(),
+            cache.get("session", "call-native").await.as_deref(),
             Some("native-opaque")
         );
-        assert_eq!(
-            cache
-                .get("provider", "model", "other-session", "call-native")
-                .await,
-            None
-        );
+        assert_eq!(cache.get("other-session", "call-native").await, None);
     }
 
     #[tokio::test]
@@ -867,34 +793,21 @@ mod tests {
                 }
             }]
         });
-        cache
-            .capture_json_response(&buffered, "provider", "model", "session")
-            .await;
+        cache.capture_json_response(&buffered, "session").await;
         assert_eq!(
-            cache
-                .get("provider", "model", "session", "first")
-                .await
-                .as_deref(),
+            cache.get("session", "first").await.as_deref(),
             Some("message-signature")
         );
-        assert_eq!(
-            cache.get("provider", "model", "session", "second").await,
-            None
-        );
+        assert_eq!(cache.get("session", "second").await, None);
 
         let streamed = Bytes::from(
             "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"streamed\"}]}}]}\n\n\
              data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"extra_content\":{\"google\":{\"thought_signature\":\"stream-signature\"}}}]}}]}\n\n\
              data: [DONE]\n\n",
         );
-        cache
-            .capture_sse_response(&streamed, "provider", "model", "session")
-            .await;
+        cache.capture_sse_response(&streamed, "session").await;
         assert_eq!(
-            cache
-                .get("provider", "model", "session", "streamed")
-                .await
-                .as_deref(),
+            cache.get("session", "streamed").await.as_deref(),
             Some("stream-signature")
         );
     }

@@ -25,7 +25,7 @@ use futures_util::TryStreamExt;
 use serde_json::json;
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::config::{Alias, Protocol};
+use crate::config::{Alias, Protocol, ProtocolShape};
 use crate::dispatch::Permit;
 use crate::pool::Lane;
 use crate::pool::LaneSkeleton;
@@ -389,25 +389,25 @@ fn session_key(body: &serde_json::Value) -> Option<u64> {
     Some(h.finish())
 }
 
-// /// Ask the upstream to report exact token counts in the final SSE frame by
-// /// setting `stream_options.include_usage`.
-// ///
-// /// Without it a streamed response carries no usage at all and token figures have
-// /// to be guessed from frame counts. Returns `None` when there is nothing to do:
-// /// a body that isn't a JSON object, or one where the client already set
-// /// `stream_options` — their choice wins over our accounting.
-// fn inject_usage(body: &serde_json::Value) -> Option<Bytes> {
-//     let mut v = body.clone();
-//     let obj = v.as_object_mut()?;
-//     if obj.contains_key("stream_options") {
-//         return None;
-//     }
-//     obj.insert(
-//         "stream_options".to_string(),
-//         serde_json::json!({"include_usage": true}),
-//     );
-//     serde_json::to_vec(&v).ok().map(Bytes::from)
-// }
+/// Ask the upstream to report exact token counts in the final SSE frame by
+/// setting `stream_options.include_usage`.
+///
+/// Without it a streamed response carries no usage at all and token figures have
+/// to be guessed from frame counts. Returns `None` when there is nothing to do:
+/// a body that isn't a JSON object, or one where the client already set
+/// `stream_options` — their choice wins over our accounting.
+fn inject_usage(body: &serde_json::Value) -> Option<Bytes> {
+    let mut v = body.clone();
+    let obj = v.as_object_mut()?;
+    if obj.contains_key("stream_options") {
+        return None;
+    }
+    obj.insert(
+        "stream_options".to_string(),
+        serde_json::json!({"include_usage": true}),
+    );
+    serde_json::to_vec(&v).ok().map(Bytes::from)
+}
 
 /// Return `body` with its `model` field replaced, or unchanged if there's no
 /// override or the body isn't a JSON object.
@@ -875,6 +875,7 @@ async fn handle_core(
 
     let pool = state.pool.clone();
     let mut attempt = 0usize;
+    let mut skip_usage_injection = false;
 
     'attempt: loop {
         tokio::task::yield_now().await;
@@ -927,9 +928,11 @@ async fn handle_core(
                 model: virtual_model.clone(),
             },
         );
+        let route_path = path.split('?').next().unwrap_or(&path);
+        let want_protocol = ProtocolShape::of_route(route_path);
         let rate_slot = state
             .dispatch
-            .acquire_for_alias(&virtual_model, session, None)
+            .acquire_for_alias(&virtual_model, session, Some(want_protocol))
             .await;
 
         let Some(permit) = rate_slot else {
@@ -939,9 +942,19 @@ async fn handle_core(
                     client: client.clone(),
                 },
             );
-            // avoid spinlocking if somehow no models with cooldowns are available.
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            continue 'attempt;
+            let headers = HeaderMap::from_iter([(
+                http::header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            )]);
+            let body = serde_json::to_vec(&serde_json::json!({
+                "error": {
+                    "message": format!("no eligible provider for model: {virtual_model}"),
+                    "code": "no_eligible_provider"
+                }
+            }))
+            .unwrap_or_default()
+            .into();
+            return (StatusCode::SERVICE_UNAVAILABLE, Some(headers), body);
         };
 
         let lane = &permit.lane;
@@ -984,10 +997,22 @@ async fn handle_core(
         );
 
         let out_body = rewrite_model(&request_body, Some(lane.model.as_str()));
+        let (out_body, did_inject_usage) =
+            if !skip_usage_injection && client_is_sse && lane.protocol.is_openai_compatible() {
+                match serde_json::from_slice::<serde_json::Value>(&out_body)
+                    .ok()
+                    .and_then(|body| inject_usage(&body))
+                {
+                    Some(injected) => (injected, true),
+                    None => (out_body, false),
+                }
+            } else {
+                (out_body, false)
+            };
         let (out_body, fallback_result) = if lane.protocol == Protocol::OpenAiGemini {
             let prepared = state
                 .thought_signatures
-                .prepare_request(&out_body, &lane.provider, &lane.model, &session_id)
+                .prepare_request(&out_body, &session_id)
                 .await;
             let fallback_result = prepared.clone();
             (prepared.body, Some(fallback_result))
@@ -1346,24 +1371,14 @@ async fn handle_core(
                     if upstream_is_sse {
                         state
                             .thought_signatures
-                            .capture_sse_response(
-                                &payload,
-                                &lane.provider,
-                                &lane.model,
-                                &session_id,
-                            )
+                            .capture_sse_response(&payload, &session_id)
                             .await;
                     } else if let Ok(response) =
                         serde_json::from_slice::<serde_json::Value>(&payload)
                     {
                         state
                             .thought_signatures
-                            .capture_json_response(
-                                &response,
-                                &lane.provider,
-                                &lane.model,
-                                &session_id,
-                            )
+                            .capture_json_response(&response, &session_id)
                             .await;
                     }
 
@@ -1375,24 +1390,14 @@ async fn handle_core(
                     if upstream_is_sse {
                         state
                             .thought_signatures
-                            .capture_sse_response(
-                                &converted,
-                                &lane.provider,
-                                &lane.model,
-                                &session_id,
-                            )
+                            .capture_sse_response(&converted, &session_id)
                             .await;
                     } else if let Ok(response) =
                         serde_json::from_slice::<serde_json::Value>(&converted)
                     {
                         state
                             .thought_signatures
-                            .capture_json_response(
-                                &response,
-                                &lane.provider,
-                                &lane.model,
-                                &session_id,
-                            )
+                            .capture_json_response(&response, &session_id)
                             .await;
                     }
                     converted
@@ -1419,15 +1424,30 @@ async fn handle_core(
 
                     continue 'attempt;
                 }
-                let _ = state.metrics.record_latency(
-                    &virtual_model,
-                    u64::try_from(
-                        Instant::now()
-                            .saturating_duration_since(upstream_at)
-                            .as_millis(),
-                    )
-                    .unwrap_or(u64::MAX),
-                );
+                let gen_ms = u64::try_from(
+                    Instant::now()
+                        .saturating_duration_since(upstream_at)
+                        .as_millis(),
+                )
+                .unwrap_or(u64::MAX);
+                let _ = state.metrics.record_latency(&virtual_model, gen_ms);
+
+                if upstream_is_sse {
+                    for line in String::from_utf8_lossy(&payload).lines() {
+                        let Some(rest) = line.strip_prefix("data:") else {
+                            continue;
+                        };
+                        let rest = rest.trim();
+                        if rest == "[DONE]" || rest.is_empty() {
+                            continue;
+                        }
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(rest) {
+                            harvest(&state.metrics, &virtual_model, gen_ms, &v);
+                        }
+                    }
+                } else if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&payload) {
+                    harvest(&state.metrics, &virtual_model, gen_ms, &v);
+                }
 
                 let _ = state.metrics.record_lane(&permit.provider);
 
@@ -1514,6 +1534,11 @@ async fn handle_core(
                     .and_then(Result::ok)
                     .or(status)
                     .unwrap_or(StatusCode::BAD_GATEWAY);
+
+                if status == StatusCode::BAD_REQUEST && did_inject_usage {
+                    skip_usage_injection = true;
+                    continue 'attempt;
+                }
 
                 // json retry-after takes precedence, then from any headers, then default
                 let cooldown = json_retry_after
@@ -1973,87 +1998,81 @@ fn is_gemini_part_non_empty(part: &serde_json::Value) -> bool {
 //     (status, out, payload).into_response()
 // }
 
-// /// Pull every measurement a response carries about itself, in either protocol.
-// ///
-// /// Content-blind throughout: counts, reasons and durations, never a byte of the
-// /// message. The stop reason matters more than it looks — `length`/`max_tokens`
-// /// means the answer was cut off at the output cap, which reads as a stupid model
-// /// until you can see it was truncated.
-// ///
-// /// Called once per buffered response, and once per `data:` frame of a stream.
-// /// Anthropic splits its accounting over two frames — `message_start` nests usage
-// /// under `message`, `message_delta` nests the stop reason under `delta` — so both
-// /// nestings are checked, or a streamed Anthropic request records its output and
-// /// none of its input.
-// async fn harvest(
-//     metrics: &crate::metrics::Metrics,
-//     model: &str,
-//     gen_ms: u64,
-//     v: &serde_json::Value,
-// ) {
-//     let nested_usage = v.get("message").and_then(|m| m.get("usage"));
-//     if let Some(u) = v.get("usage").or(nested_usage) {
-//         let n = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
-//         // OpenAI names these prompt/completion; Anthropic names them
-//         // input/output. Same two numbers, so read whichever is present rather
-//         // than carrying the protocol down here.
-//         let (p, c) = match (n("prompt_tokens"), n("completion_tokens")) {
-//             (0, 0) => (n("input_tokens"), n("output_tokens")),
-//             pair => pair,
-//         };
-//         if p > 0 || c > 0 {
-//             metrics.record_tokens(model, p, c).await;
-//         }
-//         // A frame that reports no output tokens says nothing about speed;
-//         // recording it would average a real rate against a zero.
-//         if c > 0 {
-//             metrics.record_speed(model, c, gen_ms).await;
-//         }
-//         let reasoning = u
-//             .get("completion_tokens_details")
-//             .and_then(|d| d.get("reasoning_tokens"))
-//             .and_then(|x| x.as_u64())
-//             .unwrap_or(0);
-//         if reasoning > 0 {
-//             metrics.record_extras(model, 0, reasoning).await;
-//         }
-//     }
-//     // Anthropic states how a generation ended at the top level when buffered, and
-//     // inside `delta` when streamed. Tool calls are blocks within `content` rather
-//     // than a field beside the message.
-//     if let Some(reason) = v
-//         .get("stop_reason")
-//         .or_else(|| v.get("delta").and_then(|d| d.get("stop_reason")))
-//         .and_then(|r| r.as_str())
-//     {
-//         metrics.record_finish(model, reason).await;
-//     }
-//     if let Some(blocks) = v.get("content").and_then(|c| c.as_array()) {
-//         let calls = blocks
-//             .iter()
-//             .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("tool_use"))
-//             .count() as u64;
-//         if calls > 0 {
-//             metrics.record_extras(model, calls, 0).await;
-//         }
-//     }
-//     if let Some(choices) = v.get("choices").and_then(|c| c.as_array()) {
-//         for ch in choices {
-//             if let Some(r) = ch.get("finish_reason").and_then(|r| r.as_str()) {
-//                 metrics.record_finish(model, r).await;
-//             }
-//             let calls = ch
-//                 .get("message")
-//                 .and_then(|m| m.get("tool_calls"))
-//                 .and_then(|t| t.as_array())
-//                 .map(|a| a.len() as u64)
-//                 .unwrap_or(0);
-//             if calls > 0 {
-//                 metrics.record_extras(model, calls, 0).await;
-//             }
-//         }
-//     }
-// }
+/// Pull every measurement a response carries about itself, in either protocol.
+///
+/// Content-blind throughout: counts, reasons and durations, never a byte of the
+/// message. The stop reason matters more than it looks — `length`/`max_tokens`
+/// means the answer was cut off at the output cap, which reads as a stupid model
+/// until you can see it was truncated.
+///
+/// Called once per buffered response, and once per `data:` frame of a stream.
+/// Anthropic splits its accounting over two frames — `message_start` nests usage
+/// under `message`, `message_delta` nests the stop reason under `delta` — so both
+/// nestings are checked, or a streamed Anthropic request records its output and
+/// none of its input.
+fn harvest(metrics: &crate::metrics::Metrics, model: &str, gen_ms: u64, v: &serde_json::Value) {
+    let nested_usage = v.get("message").and_then(|m| m.get("usage"));
+    if let Some(u) = v.get("usage").or(nested_usage) {
+        let n = |k: &str| u.get(k).and_then(serde_json::Value::as_u64).unwrap_or(0);
+        // OpenAI names these prompt/completion; Anthropic names them
+        // input/output. Same two numbers, so read whichever is present rather
+        // than carrying the protocol down here.
+        let (p, c) = match (n("prompt_tokens"), n("completion_tokens")) {
+            (0, 0) => (n("input_tokens"), n("output_tokens")),
+            pair => pair,
+        };
+        if p > 0 || c > 0 {
+            let _ = metrics.record_tokens(model, p, c);
+        }
+        // A frame that reports no output tokens says nothing about speed;
+        // recording it would average a real rate against a zero.
+        if c > 0 {
+            let _ = metrics.record_speed(model, c, gen_ms);
+        }
+        let reasoning = u
+            .get("completion_tokens_details")
+            .and_then(|d| d.get("reasoning_tokens"))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        if reasoning > 0 {
+            let _ = metrics.record_extras(model, 0, reasoning);
+        }
+    }
+    // Anthropic states how a generation ended at the top level when buffered, and
+    // inside `delta` when streamed. Tool calls are blocks within `content` rather
+    // than a field beside the message.
+    if let Some(reason) = v
+        .get("stop_reason")
+        .or_else(|| v.get("delta").and_then(|d| d.get("stop_reason")))
+        .and_then(|r| r.as_str())
+    {
+        let _ = metrics.record_finish(model, reason);
+    }
+    if let Some(blocks) = v.get("content").and_then(|c| c.as_array()) {
+        let calls = blocks
+            .iter()
+            .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("tool_use"))
+            .count() as u64;
+        if calls > 0 {
+            let _ = metrics.record_extras(model, calls, 0);
+        }
+    }
+    if let Some(choices) = v.get("choices").and_then(|c| c.as_array()) {
+        for ch in choices {
+            if let Some(r) = ch.get("finish_reason").and_then(|r| r.as_str()) {
+                let _ = metrics.record_finish(model, r);
+            }
+            let calls = ch
+                .get("message")
+                .and_then(|m| m.get("tool_calls"))
+                .and_then(|t| t.as_array())
+                .map_or(0, |a| a.len() as u64);
+            if calls > 0 {
+                let _ = metrics.record_extras(model, calls, 0);
+            }
+        }
+    }
+}
 
 // --- Streaming path ----------------------------------------------------------
 
@@ -2520,36 +2539,36 @@ mod tests {
     // /// Observed in production: NVIDIA answered 529 "Service temporarily
     // /// overloaded" and it reached the client verbatim, because 529 is not in any
     // /// RFC and was not in the list. It means retry, so it must be retried.
-    // /// Everything an OpenAI-shaped answer reports about itself has to reach the
-    // /// metrics. Verified here rather than against a provider, because the
-    // /// provider being unavailable is exactly when these numbers matter and
-    // /// exactly when a live check cannot run.
-    // #[tokio::test]
-    // async fn harvest_reads_usage_finish_reason_and_tool_calls() {
-    //     let metrics = crate::metrics::Metrics::default();
-    //     let body = serde_json::json!({
-    //         "choices": [{
-    //             "finish_reason": "length",
-    //             "message": { "tool_calls": [{"id": "a"}, {"id": "b"}] }
-    //         }],
-    //         "usage": {
-    //             "prompt_tokens": 100,
-    //             "completion_tokens": 250,
-    //             "completion_tokens_details": { "reasoning_tokens": 40 }
-    //         }
-    //     });
-    //     // 250 completion tokens in 5s = 50/sec.
-    //     harvest(&metrics, "m", 5000, &body).await;
-    //     metrics.record_request("c", "m", 200).await;
+    /// Everything an OpenAI-shaped answer reports about itself has to reach the
+    /// metrics. Verified here rather than against a provider, because the
+    /// provider being unavailable is exactly when these numbers matter and
+    /// exactly when a live check cannot run.
+    #[test]
+    fn harvest_reads_usage_finish_reason_and_tool_calls() {
+        let metrics = crate::metrics::Metrics::default();
+        let body = serde_json::json!({
+            "choices": [{
+                "finish_reason": "length",
+                "message": { "tool_calls": [{"id": "a"}, {"id": "b"}] }
+            }],
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 250,
+                "completion_tokens_details": { "reasoning_tokens": 40 }
+            }
+        });
+        // 250 completion tokens in 5s = 50/sec.
+        harvest(&metrics, "m", 5000, &body);
+        let _ = metrics.record_request("c", "m", 200);
 
-    //     let stats = metrics.stats().await;
-    //     let m = &stats.models[0];
-    //     assert_eq!(m.completion_tokens, 250, "tokens");
-    //     assert_eq!(m.avg_tokens_per_sec, 50, "speed");
-    //     assert_eq!(m.truncated, 1, "finish_reason=length is truncation");
-    //     assert_eq!(m.tool_calls, 2, "tool calls");
-    //     assert_eq!(m.reasoning_tokens, 40, "reasoning tokens");
-    // }
+        let stats = metrics.stats().unwrap();
+        let m = &stats.models[0];
+        assert_eq!(m.completion_tokens, 250, "tokens");
+        assert_eq!(m.avg_tokens_per_sec, 50, "speed");
+        assert_eq!(m.truncated, 1, "finish_reason=length is truncation");
+        assert_eq!(m.tool_calls, 2, "tool calls");
+        assert_eq!(m.reasoning_tokens, 40, "reasoning tokens");
+    }
 
     #[test]
     fn a_success_carrying_no_choices_is_not_a_success() {
@@ -2787,27 +2806,27 @@ mod tests {
         serde_json::from_str(raw).expect("test fixture is valid json")
     }
 
-    // #[test]
-    // fn usage_injection_adds_include_usage() {
-    //     let out = inject_usage(&json(r#"{"model":"m","stream":true}"#)).unwrap();
-    //     let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
-    //     assert_eq!(v["stream_options"]["include_usage"], true);
-    //     assert_eq!(v["model"], "m", "the rest of the body is untouched");
-    // }
+    #[test]
+    fn usage_injection_adds_include_usage() {
+        let out = inject_usage(&json(r#"{"model":"m","stream":true}"#)).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["stream_options"]["include_usage"], true);
+        assert_eq!(v["model"], "m", "the rest of the body is untouched");
+    }
 
-    // /// A client that set `stream_options` itself meant it. Our token accounting
-    // /// is not a good enough reason to overwrite what they asked for.
-    // #[test]
-    // fn usage_injection_leaves_a_clients_own_stream_options_alone() {
-    //     let body = json(r#"{"model":"m","stream_options":{"include_usage":false}}"#);
-    //     assert!(inject_usage(&body).is_none());
-    // }
+    /// A client that set `stream_options` itself meant it. Our token accounting
+    /// is not a good enough reason to overwrite what they asked for.
+    #[test]
+    fn usage_injection_leaves_a_clients_own_stream_options_alone() {
+        let body = json(r#"{"model":"m","stream_options":{"include_usage":false}}"#);
+        assert!(inject_usage(&body).is_none());
+    }
 
-    // #[test]
-    // fn usage_injection_declines_a_body_that_is_not_an_object() {
-    //     assert!(inject_usage(&json("[1,2,3]")).is_none());
-    //     assert!(inject_usage(&serde_json::Value::Null).is_none());
-    // }
+    #[test]
+    fn usage_injection_declines_a_body_that_is_not_an_object() {
+        assert!(inject_usage(&json("[1,2,3]")).is_none());
+        assert!(inject_usage(&serde_json::Value::Null).is_none());
+    }
 
     /// The parse happens once, at the edge. A body that isn't JSON yields no
     /// model, no session and no stream flag, and is forwarded untouched.

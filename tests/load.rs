@@ -24,6 +24,7 @@ async fn hundred_clients_zero_upstream_rate_violations() {
             "mock",
             &mock.base_url,
             "provider-key",
+            "m",
         )
         .await;
 
@@ -39,7 +40,8 @@ async fn hundred_clients_zero_upstream_rate_violations() {
                 let r = client
                     .post(format!("{base}/v1/chat/completions"))
                     .header("authorization", format!("Bearer {key}"))
-                    .body("{}")
+                    .header("content-type", "application/json")
+                    .body(r#"{"model":"m"}"#)
                     .send()
                     .await
                     .expect("request send");

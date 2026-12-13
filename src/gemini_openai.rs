@@ -949,8 +949,6 @@ mod tests {
         cache
             .capture_sse_response(
                 &Bytes::from(converted),
-                "provider",
-                "gemini-test",
                 "session",
             )
             .await;
@@ -958,10 +956,7 @@ mod tests {
             .as_str()
             .unwrap();
         assert_eq!(
-            cache
-                .get("provider", "gemini-test", "session", tool_call_id)
-                .await
-                .as_deref(),
+            cache.get("session", tool_call_id).await.as_deref(),
             Some("stream-signature")
         );
     }

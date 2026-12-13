@@ -102,7 +102,7 @@ async fn proxies_keyed_request_through_to_provider() {
     let mock = support::start_mock_upstream().await;
     let s = Server::start().await;
     let key = s
-        .complete_wizard_get_key("admin", "password123", "mock", &mock, "provider-key")
+        .complete_wizard_get_key("admin", "password123", "mock", &mock, "provider-key", "x")
         .await;
 
     let r = s
@@ -241,7 +241,8 @@ async fn proxy_rejects_missing_key() {
 async fn fails_over_from_bad_key_to_good_key() {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Protocol, Provider, ProviderKey, Role, STORE_VERSION, Settings, StoredConfig, User,
+        Alias, AliasTarget, Protocol, Provider, ProviderKey, Role, STORE_VERSION, Settings,
+        StoredConfig, User,
     };
 
     let mock = support::start_failover_mock("bad-key").await;
@@ -274,7 +275,13 @@ async fn fails_over_from_bad_key_to_good_key() {
             no_v1: false,
         }],
         clients: vec![client_rec],
-        aliases: vec![],
+        aliases: vec![Alias {
+            name: "m".into(),
+            targets: vec![AliasTarget {
+                provider: "mock".into(),
+                model: "m".into(),
+            }],
+        }],
         settings: Settings::default(),
     };
     let s = Server::start_seeded(&store, &[]).await;
@@ -284,7 +291,7 @@ async fn fails_over_from_bad_key_to_good_key() {
         .client
         .post(format!("{}/v1/chat/completions", s.base_url))
         .header("authorization", format!("Bearer {client_secret}"))
-        .body("{}")
+        .body(r#"{"model":"m","messages":[]}"#)
         .send()
         .await
         .unwrap();
@@ -311,7 +318,8 @@ async fn served_by(s: &Server, secret: &str, body: String) -> String {
 async fn a_conversation_keeps_one_key_as_its_transcript_grows() {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Protocol, Provider, ProviderKey, Role, STORE_VERSION, Settings, StoredConfig, User,
+        Alias, AliasTarget, Protocol, Provider, ProviderKey, Role, STORE_VERSION, Settings,
+        StoredConfig, User,
     };
 
     let mock = support::start_key_reporting_mock().await;
@@ -338,7 +346,13 @@ async fn a_conversation_keeps_one_key_as_its_transcript_grows() {
             no_v1: false,
         }],
         clients: vec![client_rec],
-        aliases: vec![],
+        aliases: vec![Alias {
+            name: "m".into(),
+            targets: vec![AliasTarget {
+                provider: "mock".into(),
+                model: "m".into(),
+            }],
+        }],
         settings: Settings::default(),
     };
     let s = Server::start_seeded(&store, &[]).await;
@@ -375,7 +389,7 @@ async fn a_rate_limited_key_is_benched_so_the_next_request_skips_it() {
         Provider, ProviderKey, Role, STORE_VERSION, StoredConfig, User,
     };
 
-    let (mock, sick_hits) = support::start_benching_mock("sick-key").await;
+    let (mock, sick_hits) = support::start_benching_mock("a-sick-key").await;
     let (client_secret, client_rec) = new_client_key("test", "admin");
     let store = StoredConfig {
         version: STORE_VERSION,
@@ -388,7 +402,7 @@ async fn a_rate_limited_key_is_benched_so_the_next_request_skips_it() {
             name: "mock".into(),
             base_url: mock.clone(),
             protocol: llm_rate_limit_proxy::config::Protocol::default(),
-            keys: ["sick-key", "healthy-key"]
+            keys: ["a-sick-key", "z-healthy-key"]
                 .iter()
                 .map(|k| ProviderKey {
                     key: (*k).into(),
@@ -400,7 +414,13 @@ async fn a_rate_limited_key_is_benched_so_the_next_request_skips_it() {
             no_v1: false,
         }],
         clients: vec![client_rec],
-        aliases: vec![],
+        aliases: vec![llm_rate_limit_proxy::config::Alias {
+            name: "m".into(),
+            targets: vec![llm_rate_limit_proxy::config::AliasTarget {
+                provider: "mock".into(),
+                model: "m".into(),
+            }],
+        }],
         settings: llm_rate_limit_proxy::config::Settings::default(),
     };
     let s = Server::start_seeded(&store, &[]).await;
@@ -412,7 +432,7 @@ async fn a_rate_limited_key_is_benched_so_the_next_request_skips_it() {
             .client
             .post(format!("{}/v1/chat/completions", s.base_url))
             .header("authorization", format!("Bearer {client_secret}"))
-            .body("{}")
+            .body(r#"{"model":"m"}"#)
             .send()
             .await
             .unwrap();
@@ -430,7 +450,8 @@ async fn a_rate_limited_key_is_benched_so_the_next_request_skips_it() {
 async fn requests_past_the_concurrency_cap_are_shed_with_retry_after() {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Protocol, Provider, ProviderKey, Role, STORE_VERSION, Settings, StoredConfig, User,
+        Alias, AliasTarget, Protocol, Provider, ProviderKey, Role, STORE_VERSION, Settings,
+        StoredConfig, User,
     };
 
     let mock = support::start_slow_mock(Duration::from_secs(2)).await;
@@ -455,7 +476,13 @@ async fn requests_past_the_concurrency_cap_are_shed_with_retry_after() {
             no_v1: false,
         }],
         clients: vec![client_rec],
-        aliases: vec![],
+        aliases: vec![Alias {
+            name: "m".into(),
+            targets: vec![AliasTarget {
+                provider: "mock".into(),
+                model: "m".into(),
+            }],
+        }],
         settings: Settings {
             max_inflight: 1,
             ..Default::default()
@@ -468,7 +495,7 @@ async fn requests_past_the_concurrency_cap_are_shed_with_retry_after() {
     let held = tokio::spawn(async move {
         c.post(format!("{url}/v1/chat/completions"))
             .header("authorization", format!("Bearer {secret}"))
-            .body("{}")
+            .body(r#"{"model":"m","messages":[]}"#)
             .send()
             .await
             .unwrap()
@@ -479,7 +506,7 @@ async fn requests_past_the_concurrency_cap_are_shed_with_retry_after() {
         .client
         .post(format!("{}/v1/chat/completions", s.base_url))
         .header("authorization", format!("Bearer {client_secret}"))
-        .body("{}")
+        .body(r#"{"model":"m","messages":[]}"#)
         .send()
         .await
         .unwrap();
@@ -529,7 +556,13 @@ async fn pressure_on_a_model_is_detected_across_keys_and_reported() {
             no_v1: false,
         }],
         clients: vec![client_rec],
-        aliases: vec![],
+        aliases: vec![llm_rate_limit_proxy::config::Alias {
+            name: "squeezed".into(),
+            targets: vec![llm_rate_limit_proxy::config::AliasTarget {
+                provider: "mock".into(),
+                model: "squeezed".into(),
+            }],
+        }],
         settings: llm_rate_limit_proxy::config::Settings::default(),
     };
     let s = Server::start_seeded(&store, &[]).await;
@@ -538,7 +571,8 @@ async fn pressure_on_a_model_is_detected_across_keys_and_reported() {
         .post(format!("{}/v1/chat/completions", s.base_url))
         .header("authorization", format!("Bearer {client_secret}"))
         .header("content-type", "application/json")
-        .body(r#"{"model":"squeezed","messages":[]}"#)
+        .header("x-llm-rate-limit-proxy-deadline-ms", "500")
+        .body(r#"{"model":"squeezed"}"#)
         .send()
         .await
         .unwrap();
@@ -649,7 +683,7 @@ async fn streaming_requests_ask_upstream_for_exact_token_counts() {
     let mock = support::start_echo_mock().await;
     let s = Server::start().await;
     let key = s
-        .complete_wizard_get_key("admin", "password123", "mock", &mock, "provider-key")
+        .complete_wizard_get_key("admin", "password123", "mock", &mock, "provider-key", "m")
         .await;
 
     let echoed = stream_once(&s, &key, r#"{"model":"m","stream":true,"messages":[]}"#).await;
@@ -665,7 +699,7 @@ async fn a_clients_own_stream_options_reaches_upstream_unchanged() {
     let mock = support::start_echo_mock().await;
     let s = Server::start().await;
     let key = s
-        .complete_wizard_get_key("admin", "password123", "mock", &mock, "provider-key")
+        .complete_wizard_get_key("admin", "password123", "mock", &mock, "provider-key", "m")
         .await;
 
     let echoed = stream_once(
@@ -685,7 +719,14 @@ async fn a_model_rejecting_stream_options_still_gets_its_stream() {
     let mock = support::start_rejects_stream_options_mock().await;
     let s = Server::start().await;
     let key = s
-        .complete_wizard_get_key("admin", "password123", "mock", &mock, "provider-key")
+        .complete_wizard_get_key(
+            "admin",
+            "password123",
+            "mock",
+            &mock,
+            "provider-key",
+            "picky",
+        )
         .await;
 
     let out = stream_once(&s, &key, r#"{"model":"picky","stream":true,"messages":[]}"#).await;
@@ -719,6 +760,13 @@ async fn a_client_key_minted_through_settings_authenticates_immediately() {
     s.complete_wizard("admin", "password123", "mock", &mock, "provider-key")
         .await;
     s.login("admin", "password123").await;
+    let alias_r = settings_post(
+        &s,
+        "/api/settings/aliases",
+        serde_json::json!({"action": "upsert", "name": "x", "targets": [{"provider": "mock", "model": "x"}]}),
+    )
+    .await;
+    assert_eq!(alias_r.status(), 200);
 
     let r = settings_post(
         &s,
@@ -734,7 +782,7 @@ async fn a_client_key_minted_through_settings_authenticates_immediately() {
         .client
         .post(format!("{}/v1/chat/completions", s.base_url))
         .header("authorization", format!("Bearer {key}"))
-        .body("{}")
+        .body(r#"{"model":"x"}"#)
         .send()
         .await
         .unwrap();
@@ -752,6 +800,13 @@ async fn adding_a_provider_key_raises_capacity_without_a_restart() {
     s.complete_wizard("admin", "password123", "mock", &mock, "provider-key")
         .await;
     s.login("admin", "password123").await;
+    let alias_r = settings_post(
+        &s,
+        "/api/settings/aliases",
+        serde_json::json!({"action": "upsert", "name": "x", "targets": [{"provider": "mock", "model": "x"}]}),
+    )
+    .await;
+    assert_eq!(alias_r.status(), 200);
 
     let before = capacity_rpm(&s).await;
     let r = settings_post(
@@ -776,6 +831,13 @@ async fn disabling_the_last_key_is_refused() {
     s.complete_wizard("admin", "password123", "mock", &mock, "provider-key")
         .await;
     s.login("admin", "password123").await;
+    let alias_r = settings_post(
+        &s,
+        "/api/settings/aliases",
+        serde_json::json!({"action": "upsert", "name": "x", "targets": [{"provider": "mock", "model": "x"}]}),
+    )
+    .await;
+    assert_eq!(alias_r.status(), 200);
 
     let r = settings_post(
         &s,
@@ -846,7 +908,7 @@ async fn a_second_provider_and_a_fallback_alias_can_be_added_live() {
     let secondary = support::start_echo_mock().await;
     let s = Server::start().await;
     let client_key = s
-        .complete_wizard_get_key("admin", "password123", "main", &primary, "k1")
+        .complete_wizard_get_key("admin", "password123", "main", &primary, "k1", "my-agent")
         .await;
     s.login("admin", "password123").await;
 
@@ -1057,7 +1119,7 @@ async fn deadline_exceeded_returns_504() {
     let mock = support::start_slow_mock(Duration::from_secs(3)).await;
     let s = Server::start().await;
     let key = s
-        .complete_wizard_get_key("admin", "password123", "mock", &mock, "provider-key")
+        .complete_wizard_get_key("admin", "password123", "mock", &mock, "provider-key", "x")
         .await;
 
     let r = s
@@ -1065,7 +1127,7 @@ async fn deadline_exceeded_returns_504() {
         .post(format!("{}/v1/chat/completions", s.base_url))
         .header("authorization", format!("Bearer {key}"))
         .header("x-llm-rate-limit-proxy-deadline-ms", "150")
-        .body("{}")
+        .body(r#"{"model":"x","messages":[]}"#)
         .send()
         .await
         .unwrap();
@@ -1077,7 +1139,7 @@ async fn streaming_request_gets_heartbeat_and_body() {
     let mock = support::start_mock_upstream().await;
     let s = Server::start().await;
     let key = s
-        .complete_wizard_get_key("admin", "password123", "mock", &mock, "provider-key")
+        .complete_wizard_get_key("admin", "password123", "mock", &mock, "provider-key", "x")
         .await;
 
     let r = s
@@ -1094,7 +1156,7 @@ async fn streaming_request_gets_heartbeat_and_body() {
     assert_eq!(r.headers()["content-type"], "text/event-stream");
     let body = r.text().await.unwrap();
     assert!(
-        body.contains(": heartbeat"),
+        body.contains(": 💓"),
         "no heartbeat in stream: {body}"
     );
     assert!(body.contains("mock"), "no upstream body in stream: {body}");
@@ -1192,7 +1254,14 @@ async fn metrics_records_proxied_requests() {
     let mock = support::start_mock_upstream().await;
     let s = Server::start().await;
     let key = s
-        .complete_wizard_get_key("admin", "password123", "mock", &mock, "provider-key")
+        .complete_wizard_get_key(
+            "admin",
+            "password123",
+            "mock",
+            &mock,
+            "provider-key",
+            "gpt-x",
+        )
         .await;
 
     let r = s
@@ -1301,6 +1370,12 @@ async fn server_with_plain_user(mock: &str) -> Server {
     s.login("admin", "password123").await;
     settings_post(
         &s,
+        "/api/settings/aliases",
+        serde_json::json!({"action": "upsert", "name": "x", "targets": [{"provider": "main", "model": "x"}]}),
+    )
+    .await;
+    settings_post(
+        &s,
         "/api/settings/users",
         serde_json::json!({"action": "add", "username": "plain", "password": "correcthorsebattery"}),
     )
@@ -1364,7 +1439,7 @@ async fn a_plain_user_may_still_mint_their_own_client_key() {
         .client
         .post(format!("{}/v1/chat/completions", s.base_url))
         .header("authorization", format!("Bearer {key}"))
-        .body("{}")
+        .body(r#"{"model":"x"}"#)
         .send()
         .await
         .unwrap();
@@ -1506,7 +1581,7 @@ async fn a_doubled_prefix_still_reaches_the_local_catalog() {
     let (mock, upstream_hits) = support::start_catalog_mock("real-model").await;
     let s = Server::start().await;
     let key = s
-        .complete_wizard_get_key("admin", "password123", "mock", &mock, "k1")
+        .complete_wizard_get_key("admin", "password123", "mock", &mock, "k1", "real-model")
         .await;
 
     // Warm the catalog through the correct path (one upstream fetch).
@@ -1621,7 +1696,7 @@ async fn the_new_measurements_are_actually_recorded() {
     let mock = support::start_mock_upstream().await;
     let s = Server::start().await;
     let key = s
-        .complete_wizard_get_key("admin", "password123", "mock", &mock, "k1")
+        .complete_wizard_get_key("admin", "password123", "mock", &mock, "k1", "m")
         .await;
 
     s.client
@@ -1705,7 +1780,8 @@ async fn refusals_are_counted() {
 async fn a_source_allowlist_refuses_everyone_else_but_never_loopback() {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Protocol, Provider, ProviderKey, Role, STORE_VERSION, Settings, StoredConfig, User,
+        Alias, AliasTarget, Protocol, Provider, ProviderKey, Role, STORE_VERSION, Settings,
+        StoredConfig, User,
     };
 
     let mock = support::start_mock_upstream().await;
@@ -1730,7 +1806,13 @@ async fn a_source_allowlist_refuses_everyone_else_but_never_loopback() {
             no_v1: false,
         }],
         clients: vec![client_rec],
-        aliases: vec![],
+        aliases: vec![Alias {
+            name: "m".into(),
+            targets: vec![AliasTarget {
+                provider: "mock".into(),
+                model: "m".into(),
+            }],
+        }],
         // Admits one address on a network this test is not on. Every request
         // here arrives from loopback, which must still be allowed.
         settings: Settings {
@@ -1746,7 +1828,7 @@ async fn a_source_allowlist_refuses_everyone_else_but_never_loopback() {
         .client
         .post(format!("{}/v1/chat/completions", s.base_url))
         .header("authorization", format!("Bearer {client_secret}"))
-        .body("{}")
+        .body(r#"{"model":"m","messages":[]}"#)
         .send()
         .await
         .unwrap();
@@ -1818,7 +1900,8 @@ async fn an_unparseable_allow_rule_is_refused() {
 async fn anthropic_and_openai(anthropic_url: &str, openai_url: &str) -> (Server, String) {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Protocol, Provider, ProviderKey, Role, STORE_VERSION, StoredConfig, User,
+        Alias, AliasTarget, Protocol, Provider, ProviderKey, Role, STORE_VERSION, StoredConfig,
+        User,
     };
 
     let (client_secret, client_rec) = new_client_key("test", "admin");
@@ -1856,7 +1939,22 @@ async fn anthropic_and_openai(anthropic_url: &str, openai_url: &str) -> (Server,
             },
         ],
         clients: vec![client_rec],
-        aliases: vec![],
+        aliases: vec![
+            Alias {
+                name: "gpt-x".into(),
+                targets: vec![AliasTarget {
+                    provider: "openai".into(),
+                    model: "gpt-x".into(),
+                }],
+            },
+            Alias {
+                name: "claude-test".into(),
+                targets: vec![AliasTarget {
+                    provider: "anthropic".into(),
+                    model: "claude-test".into(),
+                }],
+            },
+        ],
         settings: llm_rate_limit_proxy::config::Settings::default(),
     };
     (Server::start_seeded(&store, &[]).await, client_secret)
@@ -2070,7 +2168,8 @@ async fn anthropic_token_counts_are_recorded() {
 async fn an_anthropic_request_is_refused_when_no_anthropic_provider_exists() {
     use llm_rate_limit_proxy::auth::{hash_password, new_client_key};
     use llm_rate_limit_proxy::config::{
-        Protocol, Provider, ProviderKey, Role, STORE_VERSION, StoredConfig, User,
+        Alias, AliasTarget, Protocol, Provider, ProviderKey, Role, STORE_VERSION, StoredConfig,
+        User,
     };
 
     let openai = support::start_echo_mock().await;
@@ -2095,7 +2194,22 @@ async fn an_anthropic_request_is_refused_when_no_anthropic_provider_exists() {
             no_v1: false,
         }],
         clients: vec![client_rec],
-        aliases: vec![],
+        aliases: vec![
+            Alias {
+                name: "claude-test".into(),
+                targets: vec![AliasTarget {
+                    provider: "openai".into(),
+                    model: "claude-test".into(),
+                }],
+            },
+            Alias {
+                name: "gpt-x".into(),
+                targets: vec![AliasTarget {
+                    provider: "openai".into(),
+                    model: "gpt-x".into(),
+                }],
+            },
+        ],
         settings: llm_rate_limit_proxy::config::Settings::default(),
     };
     let s = Server::start_seeded(&store, &[]).await;
