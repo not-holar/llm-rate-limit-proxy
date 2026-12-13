@@ -1036,6 +1036,23 @@ async fn settings_are_closed_to_anonymous_callers() {
 }
 
 #[tokio::test]
+async fn settings_view_reports_admin_capability_without_exposing_other_users() {
+    let mock = support::start_mock_upstream().await;
+    let s = server_with_plain_user(&mock).await;
+
+    s.login("admin", "password123").await;
+    let admin_view: serde_json::Value = s.get("/api/settings").await.json().await.unwrap();
+    assert_eq!(admin_view["is_admin"], true);
+    assert_eq!(admin_view["users"].as_array().unwrap().len(), 2);
+
+    s.logout().await;
+    s.login("plain", "correcthorsebattery").await;
+    let plain_view: serde_json::Value = s.get("/api/settings").await.json().await.unwrap();
+    assert_eq!(plain_view["is_admin"], false);
+    assert_eq!(plain_view["users"], serde_json::json!([]));
+}
+
+#[tokio::test]
 async fn deadline_exceeded_returns_504() {
     let mock = support::start_slow_mock(Duration::from_secs(3)).await;
     let s = Server::start().await;
@@ -1460,6 +1477,23 @@ async fn the_console_exposes_a_control_for_every_settings_route() {
         "/api/settings/limits",
     ] {
         assert!(wasm_str.contains(route), "no control posts to {route}");
+    }
+    for action in [
+        "Add provider",
+        "set_base_url",
+        "Add key",
+        "Mint key",
+        "Save alias",
+        "Add operator",
+        "set_password",
+        "Save limits",
+        "Save allowlist",
+        "Save rate",
+    ] {
+        assert!(
+            wasm_str.contains(action),
+            "missing settings control/action: {action}"
+        );
     }
     assert!(wasm_str.contains("Settings"), "no settings tab");
 }

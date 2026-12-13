@@ -269,8 +269,160 @@ nav.tab-nav button.active {
     align-items: start;
 }
 
+.settings-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 16px;
+}
+
+.settings-toolbar h2 {
+    margin: 0 0 4px;
+    font-size: 18px;
+    color: var(--ink);
+}
+
+.settings-toolbar .mono {
+    color: var(--ink-muted);
+    font-size: 12px;
+}
+
 .settings-grid>.card-panel {
     min-width: 0;
+}
+
+.settings-panel .card-panel-body {
+    display: grid;
+    gap: 14px;
+}
+
+.settings-form,
+.settings-inline-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 8px;
+}
+
+.settings-form {
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+}
+
+.settings-form input:not([type="checkbox"]),
+.settings-form select,
+.settings-form textarea,
+.settings-inline-form input {
+    min-width: 120px;
+    max-width: 100%;
+    padding: 7px 9px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--panel);
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
+}
+
+.settings-inline-form input {
+    min-width: 76px;
+    width: 120px;
+}
+
+.settings-form input[type="password"] {
+    min-width: 170px;
+}
+
+.settings-form-stacked {
+    align-items: end;
+}
+
+.settings-form-stacked label,
+.settings-limits-form label {
+    display: grid;
+    gap: 5px;
+    color: var(--ink-secondary);
+    font-size: 12px;
+}
+
+.settings-limits-form label input {
+    width: 140px;
+}
+
+.settings-form-stacked textarea {
+    width: min(100%, 440px);
+    resize: vertical;
+}
+
+.settings-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    color: var(--ink-secondary);
+    font-size: 12px;
+}
+
+.settings-check input {
+    margin: 0;
+}
+
+.settings-notice,
+.settings-secret {
+    margin-bottom: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--ok-border);
+    border-radius: var(--radius-sm);
+    background: var(--ok-bg);
+    color: var(--ok);
+    overflow-wrap: anywhere;
+}
+
+.settings-notice.error {
+    border-color: var(--err-border);
+    background: var(--err-bg);
+    color: var(--err);
+}
+
+.settings-secret code {
+    user-select: all;
+    font-family: var(--font-mono);
+}
+
+.settings-subsection {
+    display: grid;
+    gap: 10px;
+}
+
+.settings-subsection h3 {
+    margin: 0;
+    color: var(--ink-secondary);
+    font-size: 13px;
+}
+
+.settings-targets {
+    display: grid;
+    gap: 5px;
+    margin: 8px 0 0;
+    padding-left: 22px;
+}
+
+.settings-targets li {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.settings-targets li span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    margin-right: auto;
+}
+
+.settings-table-scroll td {
+    vertical-align: middle;
 }
 
 .settings-table-scroll {
@@ -290,6 +442,16 @@ nav.tab-nav button.active {
 @media (max-width: 700px) {
     .settings-grid {
         grid-template-columns: 1fr;
+    }
+
+    .settings-toolbar {
+        align-items: flex-start;
+    }
+
+    .settings-form input:not([type="checkbox"]),
+    .settings-form select,
+    .settings-form textarea {
+        flex: 1 1 150px;
     }
 }
 

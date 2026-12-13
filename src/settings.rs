@@ -80,6 +80,7 @@ pub async fn view(
     let me = who.name().to_string();
     let store = state.store.lock().unwrap();
     Json(json!({
+        "is_admin": admin,
         "providers": store.providers.iter().map(|p| json!({
             "name": p.name,
             "base_url": p.base_url,
