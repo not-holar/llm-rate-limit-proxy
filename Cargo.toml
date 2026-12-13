@@ -75,6 +75,9 @@ strip = true
 opt-level = 3
 codegen-units = 1
 
+[profile.release.package.frontend]
+opt-level = "z"
+
 [profile.test]
 opt-level = 0
 
