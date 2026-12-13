@@ -175,6 +175,14 @@ async fn gemini_protocol_restores_stripped_tool_call_signature() {
     assert_eq!(first.status(), 200);
     let first_body: serde_json::Value = first.json().await.unwrap();
     assert_eq!(
+        first_body.pointer("/choices/0/message/reasoning_content"),
+        Some(&serde_json::json!("plan the lookup"))
+    );
+    assert_eq!(
+        first_body.pointer("/choices/0/message/content"),
+        Some(&serde_json::json!("Searching now."))
+    );
+    assert_eq!(
         first_body
             .pointer("/choices/0/message/tool_calls/0/extra_content/google/thought_signature"),
         Some(&serde_json::json!("encrypted-signature"))

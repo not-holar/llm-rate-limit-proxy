@@ -2,6 +2,7 @@ pub mod auth;
 pub mod config;
 pub mod dispatch;
 pub mod events;
+pub(crate) mod gemini_openai;
 pub mod governor;
 pub mod history;
 pub mod ledger;

@@ -229,7 +229,7 @@ pub async fn start_thought_signature_mock() -> (String, Arc<Mutex<Vec<serde_json
                             "index": 0,
                             "message": {
                                 "role": "assistant",
-                                "content": null,
+                                "content": "<thought>plan the lookup</thought>Searching now.",
                                 "tool_calls": [{
                                     "id": "call-1",
                                     "type": "function",

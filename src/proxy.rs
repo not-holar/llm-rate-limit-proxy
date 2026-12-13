@@ -1169,6 +1169,11 @@ async fn handle_core(
 
                             // API signaled that we're successfully done
                             if (lane.protocol.is_openai_compatible() && data == "[DONE]")
+                                || (lane.protocol == Protocol::OpenAiGemini
+                                    && maybe_json
+                                        .as_ref()
+                                        .and_then(|x| x.pointer("/candidates/0/finishReason"))
+                                        .is_some_and(|x| !x.is_null()))
                                 || (lane.protocol == Protocol::Anthropic
                                     && maybe_json
                                         .as_ref()
@@ -1318,15 +1323,20 @@ async fn handle_core(
         match payload {
             // All is well, forward to the client
             Ok(payload) => {
-                if lane.protocol == Protocol::OpenAiGemini {
+                let payload = if lane.protocol == Protocol::OpenAiGemini {
+                    let converted = if upstream_is_sse {
+                        crate::gemini_openai::convert_sse(&payload)
+                    } else {
+                        crate::gemini_openai::convert_buffered(&payload)
+                    };
                     if upstream_is_sse {
                         state.thought_signatures.capture_sse_response(
-                            &payload,
+                            &converted,
                             &lane.provider,
                             &lane.model,
                         );
                     } else if let Ok(response) =
-                        serde_json::from_slice::<serde_json::Value>(&payload)
+                        serde_json::from_slice::<serde_json::Value>(&converted)
                     {
                         state.thought_signatures.capture_json_response(
                             &response,
@@ -1334,6 +1344,29 @@ async fn handle_core(
                             &lane.model,
                         );
                     }
+                    converted
+                } else {
+                    payload
+                };
+
+                if upstream_is_sse && is_empty_sse_completion(&payload, lane.protocol) {
+                    state.events.send(
+                        session_id.clone(),
+                        crate::events::SessionEvent::EmptyCompletion {
+                            client: client.clone(),
+                        },
+                    );
+
+                    bench_lane(
+                        &state,
+                        lane,
+                        StatusCode::BAD_GATEWAY,
+                        Some(DEFAULT_BENCH_ON_ERROR),
+                        &client,
+                        &session_id,
+                    );
+
+                    continue 'attempt;
                 }
                 let _ = state.metrics.record_latency(
                     &virtual_model,
@@ -1569,6 +1602,13 @@ fn is_choice_non_empty(ch: &serde_json::Value) -> bool {
         {
             return true;
         }
+        if ["reasoning_content", "reasoning", "thinking", "thought"]
+            .iter()
+            .filter_map(|field| msg_obj.get(*field).and_then(|value| value.as_str()))
+            .any(|text| !text.trim().is_empty())
+        {
+            return true;
+        }
         if let Some(content) = msg_obj.get("content")
             && is_json_content_non_empty(content)
         {
@@ -1612,6 +1652,107 @@ fn is_anthropic_block_non_empty(block: &serde_json::Value) -> bool {
     } else {
         false
     }
+}
+
+fn is_empty_sse_completion(payload: &Bytes, protocol: Protocol) -> bool {
+    let text = String::from_utf8_lossy(payload);
+
+    !text
+        .split("\n\n")
+        .filter_map(|event| {
+            let data = event
+                .lines()
+                .filter_map(|line| {
+                    line.strip_suffix('\r')
+                        .unwrap_or(line)
+                        .strip_prefix("data:")
+                        .map(str::trim_start)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            (!data.is_empty() && data != "[DONE]").then_some(data)
+        })
+        .filter_map(|data| serde_json::from_str::<serde_json::Value>(&data).ok())
+        .any(|value| is_sse_json_visible(&value, protocol))
+}
+
+fn is_sse_json_visible(value: &serde_json::Value, protocol: Protocol) -> bool {
+    if let Some(choices) = value.get("choices").and_then(serde_json::Value::as_array) {
+        return choices.iter().any(|choice| {
+            is_choice_non_empty(choice)
+                || choice
+                    .get("delta")
+                    .and_then(serde_json::Value::as_object)
+                    .and_then(|delta| delta.get("tool_calls"))
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|calls| !calls.is_empty())
+        });
+    }
+    if let Some(candidates) = value
+        .get("candidates")
+        .and_then(serde_json::Value::as_array)
+    {
+        return candidates.iter().any(|candidate| {
+            candidate
+                .get("content")
+                .and_then(|content| content.get("parts"))
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|parts| parts.iter().any(is_gemini_part_non_empty))
+        });
+    }
+    if value
+        .get("text")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|text| !text.trim().is_empty())
+    {
+        return true;
+    }
+    protocol == Protocol::Anthropic && is_anthropic_sse_visible(value)
+}
+
+fn is_anthropic_sse_visible(value: &serde_json::Value) -> bool {
+    value
+        .pointer("/delta/text")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|text| !text.trim().is_empty())
+        || value
+            .pointer("/delta/thinking")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty())
+        || value
+            .pointer("/delta/type")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|kind| matches!(kind, "text_delta" | "thinking_delta"))
+            && (value
+                .pointer("/delta/text")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|text| !text.trim().is_empty())
+                || value
+                    .pointer("/delta/thinking")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|text| !text.trim().is_empty()))
+        || value
+            .pointer("/content_block/delta/text")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty())
+        || value
+            .pointer("/content_block/thinking")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty())
+        || value
+            .pointer("/content_block/text")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty())
+        || value.get("content").is_some_and(is_json_content_non_empty)
+        || value
+            .get("content_block")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|block| {
+                matches!(
+                    block.get("type").and_then(|kind| kind.as_str()),
+                    Some("tool_use")
+                )
+            })
 }
 
 fn is_empty_completion(v: &serde_json::Value) -> bool {
@@ -1703,11 +1844,42 @@ fn is_empty_completion(v: &serde_json::Value) -> bool {
                 .and_then(|c| c.get("content"))
                 .and_then(|c| c.get("parts"))
                 .and_then(|p| p.as_array())
-                .is_some_and(|parts| parts.iter().any(is_json_content_non_empty))
+                .is_some_and(|parts| parts.iter().any(is_gemini_part_non_empty))
         });
     }
 
     false
+}
+
+fn is_gemini_part_non_empty(part: &serde_json::Value) -> bool {
+    if is_json_content_non_empty(part) {
+        return true;
+    }
+    ["functionCall", "inlineData", "fileData", "executableCode"]
+        .iter()
+        .any(|field| {
+            part.get(*field)
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|object| !object.is_empty())
+        })
+        || part
+            .get("codeExecutionResult")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|object| {
+                object
+                    .get("output")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|output| !output.trim().is_empty())
+                    || object.contains_key("outcome")
+            })
+        || part.as_object().is_some_and(|object| {
+            object.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "thoughtSignature" | "thought_signature" | "thought"
+                )
+            })
+        })
 }
 
 // /// Relay a buffered upstream response back to the client, recording token usage
@@ -2380,12 +2552,87 @@ mod tests {
             r#"{"choices":[{"message":{"content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"}}]}}]}"#
         )));
         assert!(!is_empty_completion(&json(
+            r#"{"choices":[{"message":{"content":null,"reasoning_content":"thinking only"}}]}"#
+        )));
+        assert!(!is_empty_completion(&json(
             r#"{"type":"message","role":"assistant","content":[{"type":"tool_use","id":"1","name":"f","input":{}}]}"#
         )));
         // Thinking blocks in Anthropic format are valid completions
         assert!(!is_empty_completion(&json(
             r#"{"type":"message","role":"assistant","content":[{"type":"thinking","thinking":"let me think..."}]}"#
         )));
+        assert!(!is_empty_completion(&json(
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","args":{"q":"x"}}}]}}]}"#
+        )));
+        assert!(!is_empty_completion(&json(
+            r#"{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"aW1n"}}]}}]}"#
+        )));
+        assert!(!is_empty_completion(&json(
+            r#"{"candidates":[{"content":{"parts":[{"customBlock":{"opaque":true}}]}}]}"#
+        )));
+        assert!(is_empty_completion(&json(
+            r#"{"candidates":[{"content":{"parts":[{"thoughtSignature":"opaque"}]}}]}"#
+        )));
+    }
+
+    #[test]
+    fn sse_completion_requires_visible_output() {
+        assert!(
+            is_empty_sse_completion(&Bytes::from("data: [DONE]\n\n"), Protocol::OpenAi,),
+            "a [DONE]-only stream has no visible completion"
+        );
+        assert!(
+            is_empty_sse_completion(
+                &Bytes::from(
+                    "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                ),
+                Protocol::OpenAi,
+            ),
+            "role and finish-only SSE frames must be empty"
+        );
+        assert!(
+            !is_empty_sse_completion(
+                &Bytes::from(
+                    "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n",
+                ),
+                Protocol::OpenAiGemini,
+            ),
+            "reasoning or answer text keeps an SSE stream alive"
+        );
+        assert!(
+            !is_empty_sse_completion(
+                &Bytes::from(
+                    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\"}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+                ),
+                Protocol::OpenAiGemini,
+            ),
+            "tool-call-only SSE frames are valid completions"
+        );
+        assert!(
+            !is_empty_sse_completion(
+                &Bytes::from(
+                    "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"answer\"}}\n\n",
+                ),
+                Protocol::Anthropic,
+            ),
+            "Anthropic text deltas keep the stream alive"
+        );
+        assert!(
+            !is_empty_sse_completion(
+                &Bytes::from("data: {\"text\":\"answer\"}\n\n"),
+                Protocol::OpenAi,
+            ),
+            "OpenAI text-completion SSE text keeps the stream alive"
+        );
+        assert!(
+            !is_empty_sse_completion(
+                &Bytes::from(
+                    "data: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"text\",\"text\":\"answer\"}}\n\n",
+                ),
+                Protocol::Anthropic,
+            ),
+            "Anthropic text block starts keep the stream alive"
+        );
     }
 
     // #[test]
