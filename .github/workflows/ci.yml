@@ -31,6 +31,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
 
+      - name: Install frontend build tools
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo install trunk --locked --version 0.22.2
+
       - name: Formatting
         run: cargo fmt --all -- --check
 

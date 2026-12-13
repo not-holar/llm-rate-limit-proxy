@@ -6,12 +6,15 @@
 
 FROM rust:alpine AS build
 # ring compiles C, so the build stage needs a toolchain the runtime never sees.
-RUN apk add --no-cache musl-dev
+RUN apk add --no-cache musl-dev \
+    && rustup target add wasm32-unknown-unknown \
+    && cargo install trunk --locked --version 0.22.2
 WORKDIR /src
 
-# Dependencies first, in their own layer: source edits are frequent and
-# dependency changes are rare, so this keeps rebuilds to the crate that changed.
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+# Frontend inputs are required before this dependency-cache build because the
+# root build script generates the embedded dashboard on every Cargo build.
+COPY Cargo.toml Cargo.lock rust-toolchain.toml build.rs ./
+COPY crates/frontend ./crates/frontend
 RUN mkdir src && echo 'fn main() {}' > src/main.rs \
     && echo '' > src/lib.rs \
     && cargo build --release --locked \

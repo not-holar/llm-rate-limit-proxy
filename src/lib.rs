@@ -289,14 +289,14 @@ async fn security_headers(req: axum::extract::Request, next: axum::middleware::N
 async fn root() -> impl IntoResponse {
     (
         [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        include_str!("../crates/frontend/dist/index.html"),
+        include_str!(concat!(env!("OUT_DIR"), "/frontend-dist/index.html")),
     )
 }
 
 async fn dash_style() -> impl IntoResponse {
     (
         [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        include_str!("../crates/frontend/dist/style.css"),
+        include_str!(concat!(env!("OUT_DIR"), "/frontend-dist/style.css")),
     )
 }
 
@@ -306,14 +306,14 @@ async fn dash_js() -> impl IntoResponse {
             axum::http::header::CONTENT_TYPE,
             "application/javascript; charset=utf-8",
         )],
-        include_str!("../crates/frontend/dist/frontend.js"),
+        include_str!(concat!(env!("OUT_DIR"), "/frontend-dist/frontend.js")),
     )
 }
 
 async fn dash_wasm() -> impl IntoResponse {
     (
         [(axum::http::header::CONTENT_TYPE, "application/wasm")],
-        include_bytes!("../crates/frontend/dist/frontend_bg.wasm").as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/frontend-dist/frontend_bg.wasm")).as_slice(),
     )
 }
 
