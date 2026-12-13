@@ -1445,6 +1445,11 @@ async fn handle_core(
                             status: status.into(),
                         },
                     );
+
+                    if let Some(error_json) = maybe_error_json {
+                        eprintln!("{error_json}");
+                    }
+
                     bench_lane(
                         &state,
                         lane,
