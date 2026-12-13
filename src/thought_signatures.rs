@@ -4,21 +4,20 @@ use std::io;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, mpsc, oneshot};
 
 use bytes::Bytes;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 const RETENTION_SECS: u64 = 7 * 24 * 60 * 60;
-const MAX_ENTRIES: usize = 10_000;
+const MAX_SESSIONS: usize = 10_000;
 const SKIP_VALIDATOR: &str = "skip_thought_signature_validator";
 
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-struct SignatureKey {
-    #[serde(default)]
-    session: String,
-    tool_call_id: String,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SessionEntry {
+    last_updated: u64,
+    signatures: HashMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,84 +27,432 @@ pub(crate) struct PrepareResult {
     pub(crate) tool_call_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-struct SignatureEntry {
-    key: SignatureKey,
+#[derive(Deserialize)]
+struct LegacySignatureKey {
+    #[serde(default)]
+    session: String,
+    tool_call_id: String,
+}
+
+#[derive(Deserialize)]
+struct LegacySignatureEntry {
+    key: LegacySignatureKey,
     signature: String,
     stored_at: u64,
 }
 
-type LoadFuture<'a> =
-    Pin<Box<dyn core::future::Future<Output = io::Result<Vec<SignatureEntry>>> + Send + 'a>>;
-type PersistFuture<'a> = Pin<Box<dyn core::future::Future<Output = io::Result<()>> + Send + 'a>>;
+type LoadFuture<'a> = Pin<
+    Box<dyn core::future::Future<Output = io::Result<HashMap<String, SessionEntry>>> + Send + 'a>,
+>;
+type RememberFuture<'a> = Pin<Box<dyn core::future::Future<Output = io::Result<()>> + Send + 'a>>;
+type PruneFuture<'a> = Pin<Box<dyn core::future::Future<Output = io::Result<()>> + Send + 'a>>;
 
 trait SignatureStore: core::fmt::Debug + Send + Sync {
     fn load(&self) -> LoadFuture<'_>;
-    fn persist(&self, entries: &[SignatureEntry]) -> PersistFuture<'_>;
+    fn remember(
+        &self,
+        session: &str,
+        tool_call_id: &str,
+        signature: &str,
+        now: u64,
+    ) -> RememberFuture<'_>;
+    fn prune(&self, cutoff: u64, max_sessions: usize) -> PruneFuture<'_>;
 }
 
 #[derive(Debug)]
-struct DiskSignatureStore {
-    path: Option<PathBuf>,
+struct SqliteSignatureStore {
+    tx: mpsc::UnboundedSender<DbMessage>,
 }
 
-impl SignatureStore for DiskSignatureStore {
+enum DbMessage {
+    Load(oneshot::Sender<io::Result<HashMap<String, SessionEntry>>>),
+    Remember {
+        session: String,
+        tool_call_id: String,
+        signature: String,
+        now: u64,
+        reply: oneshot::Sender<io::Result<()>>,
+    },
+    Prune {
+        cutoff: u64,
+        max_sessions: usize,
+        reply: oneshot::Sender<io::Result<()>>,
+    },
+}
+
+impl SqliteSignatureStore {
+    #[allow(clippy::too_many_lines)]
+    async fn new(path: Option<PathBuf>) -> io::Result<Self> {
+        let (tx, mut rx) = mpsc::unbounded_channel::<DbMessage>();
+        let (init_tx, init_rx) = oneshot::channel();
+
+        tokio::task::spawn_blocking(move || {
+            let mut conn = match (|| {
+                let (mut conn, jsonl_migration_path) = match path {
+                    Some(path) => {
+                        if let Some(parent) = path.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let (jsonl_path, db_path) =
+                            if path.extension().and_then(|ext| ext.to_str()) == Some("jsonl") {
+                                (Some(path.clone()), path.with_extension("db"))
+                            } else {
+                                let jsonl_candidate = path.with_extension("jsonl");
+                                let jsonl_path = if jsonl_candidate.exists() {
+                                    Some(jsonl_candidate)
+                                } else {
+                                    None
+                                };
+                                (jsonl_path, path)
+                            };
+                        let conn =
+                            rusqlite::Connection::open(&db_path).map_err(io::Error::other)?;
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            let _ = std::fs::set_permissions(
+                                &db_path,
+                                std::fs::Permissions::from_mode(0o600),
+                            );
+                        }
+                        (conn, jsonl_path)
+                    }
+                    None => (
+                        rusqlite::Connection::open_in_memory().map_err(io::Error::other)?,
+                        None,
+                    ),
+                };
+
+                conn.execute_batch(
+                    "PRAGMA journal_mode = WAL;
+                           PRAGMA synchronous = NORMAL;
+                           PRAGMA foreign_keys = ON;",
+                )
+                .map_err(io::Error::other)?;
+
+                Self::init_tables(&mut conn)?;
+
+                if let Some(jsonl_path) = jsonl_migration_path
+                    && jsonl_path.exists()
+                    && let Ok(contents) = std::fs::read_to_string(&jsonl_path)
+                    && let Ok(tx) = conn.transaction()
+                {
+                    {
+                        if let (Ok(mut session_stmt), Ok(mut sig_stmt)) = (
+                            tx.prepare(
+                                "INSERT INTO sessions (session_id, last_updated) VALUES (?1, ?2)
+                                       ON CONFLICT(session_id) DO UPDATE SET last_updated = MAX(last_updated, excluded.last_updated)
+                                       RETURNING id",
+                            ),
+                            tx.prepare(
+                                "INSERT OR REPLACE INTO thought_signatures (session_pk, tool_call_id, signature)
+                                       VALUES (?1, ?2, ?3)",
+                            ),
+                        ) {
+                            for line in contents.lines() {
+                                if let Ok(entry) = serde_json::from_str::<LegacySignatureEntry>(line) {
+                                    let stored_at_i64 =
+                                        i64::try_from(entry.stored_at).unwrap_or(i64::MAX);
+                                    if let Ok(session_pk) = session_stmt.query_row(
+                                        rusqlite::params![entry.key.session, stored_at_i64],
+                                        |row| row.get::<_, i64>(0),
+                                    ) {
+                                        let _ = sig_stmt.execute(rusqlite::params![
+                                            session_pk,
+                                            entry.key.tool_call_id,
+                                            entry.signature,
+                                        ]);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let _ = tx.commit();
+                    let _ = std::fs::remove_file(jsonl_path);
+                }
+                Ok::<_, io::Error>(conn)
+            })() {
+                Ok(conn) => {
+                    let _ = init_tx.send(Ok(()));
+                    conn
+                }
+                Err(err) => {
+                    let _ = init_tx.send(Err(err));
+                    return;
+                }
+            };
+
+            while let Some(msg) = rx.blocking_recv() {
+                match msg {
+                    DbMessage::Load(reply) => {
+                        let res = (|| {
+                            let mut stmt = conn
+                                .prepare(
+                                    "SELECT s.session_id, s.last_updated, ts.tool_call_id, ts.signature
+                                           FROM sessions s
+                                           JOIN thought_signatures ts ON s.id = ts.session_pk",
+                                )
+                                .map_err(io::Error::other)?;
+                            let rows = stmt
+                                .query_map([], |row| {
+                                    let session_id: String = row.get(0)?;
+                                    let last_updated_raw: i64 = row.get(1)?;
+                                    let tool_call_id: String = row.get(2)?;
+                                    let signature: String = row.get(3)?;
+                                    let last_updated = u64::try_from(last_updated_raw).unwrap_or(0);
+                                    Ok((session_id, last_updated, tool_call_id, signature))
+                                })
+                                .map_err(io::Error::other)?;
+
+                            let mut sessions = HashMap::<String, SessionEntry>::new();
+                            for row in rows.flatten() {
+                                let (session_id, last_updated, tool_call_id, signature) = row;
+                                let entry = sessions.entry(session_id).or_default();
+                                entry.last_updated = entry.last_updated.max(last_updated);
+                                entry.signatures.insert(tool_call_id, signature);
+                            }
+                            Ok(sessions)
+                        })();
+                        let _ = reply.send(res);
+                    }
+                    DbMessage::Remember {
+                        session,
+                        tool_call_id,
+                        signature,
+                        now,
+                        reply,
+                    } => {
+                        let res = (|| {
+                            let tx = conn.transaction().map_err(io::Error::other)?;
+                            let now_i64 = i64::try_from(now).unwrap_or(i64::MAX);
+                            let session_pk: i64 = tx
+                                .query_row(
+                                    "INSERT INTO sessions (session_id, last_updated) VALUES (?1, ?2)
+                                           ON CONFLICT(session_id) DO UPDATE SET last_updated = excluded.last_updated
+                                           RETURNING id",
+                                    rusqlite::params![session, now_i64],
+                                    |row| row.get(0),
+                                )
+                                .map_err(io::Error::other)?;
+
+                            tx.execute(
+                                "INSERT INTO thought_signatures (session_pk, tool_call_id, signature)
+                                         VALUES (?1, ?2, ?3)
+                                         ON CONFLICT(session_pk, tool_call_id) DO UPDATE SET signature = excluded.signature",
+                                rusqlite::params![session_pk, tool_call_id, signature],
+                            )
+                            .map_err(io::Error::other)?;
+
+                            tx.commit().map_err(io::Error::other)?;
+                            Ok(())
+                        })();
+                        let _ = reply.send(res);
+                    }
+                    DbMessage::Prune {
+                        cutoff,
+                        max_sessions,
+                        reply,
+                    } => {
+                        let res = (|| {
+                            let cutoff_i64 = i64::try_from(cutoff).unwrap_or(i64::MAX);
+                            conn.execute(
+                                "DELETE FROM sessions WHERE last_updated < ?1",
+                                rusqlite::params![cutoff_i64],
+                            )
+                            .map_err(io::Error::other)?;
+
+                            let count_i64: i64 = conn
+                                .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+                                .unwrap_or(0);
+                            let count = usize::try_from(count_i64.max(0)).unwrap_or(0);
+
+                            if count > max_sessions {
+                                let excess = count - max_sessions;
+                                let excess_i64 = i64::try_from(excess).unwrap_or(i64::MAX);
+                                conn.execute(
+                                    "DELETE FROM sessions WHERE id IN (
+                                                 SELECT id FROM sessions ORDER BY last_updated ASC LIMIT ?1
+                                             )",
+                                    rusqlite::params![excess_i64],
+                                )
+                                .map_err(io::Error::other)?;
+                            }
+                            Ok(())
+                        })();
+                        let _ = reply.send(res);
+                    }
+                }
+            }
+        });
+
+        init_rx
+            .await
+            .map_err(|_| io::Error::other("DB init died"))??;
+        Ok(Self { tx })
+    }
+
+    fn init_tables(conn: &mut rusqlite::Connection) -> io::Result<()> {
+        let has_old_table: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('thought_signatures') WHERE name = 'session'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .is_ok_and(|count| count > 0);
+
+        if has_old_table {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS sessions (
+                           id INTEGER PRIMARY KEY AUTOINCREMENT,
+                           session_id TEXT NOT NULL UNIQUE,
+                           last_updated INTEGER NOT NULL
+                       );
+                       CREATE INDEX IF NOT EXISTS idx_sessions_last_updated ON sessions (last_updated);
+
+                       INSERT OR IGNORE INTO sessions (session_id, last_updated)
+                       SELECT session, MAX(stored_at) FROM thought_signatures GROUP BY session;
+
+                       CREATE TABLE new_thought_signatures (
+                           session_pk INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                           tool_call_id TEXT NOT NULL,
+                           signature TEXT NOT NULL,
+                           PRIMARY KEY (session_pk, tool_call_id)
+                       ) WITHOUT ROWID;
+
+                       INSERT OR REPLACE INTO new_thought_signatures (session_pk, tool_call_id, signature)
+                       SELECT s.id, ts.tool_call_id, ts.signature
+                       FROM thought_signatures ts
+                       JOIN sessions s ON s.session_id = ts.session;
+
+                       DROP TABLE thought_signatures;
+                       ALTER TABLE new_thought_signatures RENAME TO thought_signatures;",
+            )
+            .map_err(io::Error::other)?;
+        } else {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS sessions (
+                           id INTEGER PRIMARY KEY AUTOINCREMENT,
+                           session_id TEXT NOT NULL UNIQUE,
+                           last_updated INTEGER NOT NULL
+                       );
+                       CREATE INDEX IF NOT EXISTS idx_sessions_last_updated ON sessions (last_updated);
+
+                       CREATE TABLE IF NOT EXISTS thought_signatures (
+                           session_pk INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                           tool_call_id TEXT NOT NULL,
+                           signature TEXT NOT NULL,
+                           PRIMARY KEY (session_pk, tool_call_id)
+                       ) WITHOUT ROWID;",
+            )
+            .map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+}
+
+impl SignatureStore for SqliteSignatureStore {
     fn load(&self) -> LoadFuture<'_> {
-        let path = self.path.clone();
+        let tx = self.tx.clone();
         Box::pin(async move {
-            let Some(path) = path else {
-                return Ok(Vec::new());
-            };
-            let contents = match tokio::fs::read_to_string(&path).await {
-                Ok(contents) => contents,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-                Err(error) => return Err(error),
-            };
-            Ok(contents
-                .lines()
-                .filter_map(|line| serde_json::from_str::<SignatureEntry>(line).ok())
-                .collect())
+            let (reply_tx, reply_rx) = oneshot::channel();
+            tx.send(DbMessage::Load(reply_tx))
+                .map_err(|_| io::Error::other("DB worker died"))?;
+            reply_rx
+                .await
+                .map_err(|_| io::Error::other("DB worker died"))?
         })
     }
 
-    fn persist(&self, entries: &[SignatureEntry]) -> PersistFuture<'_> {
-        let path = self.path.clone();
-        let entries = entries.to_vec();
+    fn remember(
+        &self,
+        session: &str,
+        tool_call_id: &str,
+        signature: &str,
+        now: u64,
+    ) -> RememberFuture<'_> {
+        let tx = self.tx.clone();
+        let session = session.to_owned();
+        let tool_call_id = tool_call_id.to_owned();
+        let signature = signature.to_owned();
         Box::pin(async move {
-            let Some(path) = path else {
-                return Ok(());
-            };
-            let mut serialized = String::new();
-            for entry in entries {
-                serialized.push_str(&serde_json::to_string(&entry).map_err(io::Error::other)?);
-                serialized.push('\n');
-            }
-            let temp = path.with_extension("jsonl.tmp");
-            tokio::fs::write(&temp, serialized).await?;
-            #[cfg(unix)]
-            tokio::fs::set_permissions(&temp, std::os::unix::fs::Permissions::from_mode(0o600))
-                .await?;
-            tokio::fs::rename(temp, path).await
+            let (reply_tx, reply_rx) = oneshot::channel();
+            tx.send(DbMessage::Remember {
+                session,
+                tool_call_id,
+                signature,
+                now,
+                reply: reply_tx,
+            })
+            .map_err(|_| io::Error::other("DB worker died"))?;
+            reply_rx
+                .await
+                .map_err(|_| io::Error::other("DB worker died"))?
+        })
+    }
+
+    fn prune(&self, cutoff: u64, max_sessions: usize) -> PruneFuture<'_> {
+        let tx = self.tx.clone();
+        Box::pin(async move {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            tx.send(DbMessage::Prune {
+                cutoff,
+                max_sessions,
+                reply: reply_tx,
+            })
+            .map_err(|_| io::Error::other("DB worker died"))?;
+            reply_rx
+                .await
+                .map_err(|_| io::Error::other("DB worker died"))?
         })
     }
 }
 
 #[cfg(test)]
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct MemorySignatureStore {
-    entries: RwLock<Vec<SignatureEntry>>,
+    sessions: RwLock<HashMap<String, SessionEntry>>,
 }
 
 #[cfg(test)]
 impl SignatureStore for MemorySignatureStore {
     fn load(&self) -> LoadFuture<'_> {
-        Box::pin(async move { Ok(self.entries.read().await.clone()) })
+        Box::pin(async move { Ok(self.sessions.read().await.clone()) })
     }
 
-    fn persist(&self, entries: &[SignatureEntry]) -> PersistFuture<'_> {
-        let entries = entries.to_vec();
+    fn remember(
+        &self,
+        session: &str,
+        tool_call_id: &str,
+        signature: &str,
+        now: u64,
+    ) -> RememberFuture<'_> {
+        let session = session.to_owned();
+        let tool_call_id = tool_call_id.to_owned();
+        let signature = signature.to_owned();
         Box::pin(async move {
-            *self.entries.write().await = entries;
+            let mut sessions = self.sessions.write().await;
+            let entry = sessions.entry(session).or_default();
+            entry.last_updated = now;
+            entry.signatures.insert(tool_call_id, signature);
+            Ok(())
+        })
+    }
+
+    fn prune(&self, cutoff: u64, max_sessions: usize) -> PruneFuture<'_> {
+        Box::pin(async move {
+            let mut sessions = self.sessions.write().await;
+            sessions.retain(|_, entry| entry.last_updated >= cutoff);
+            if sessions.len() > max_sessions {
+                let excess = sessions.len() - max_sessions;
+                let mut oldest: Vec<_> = sessions
+                    .iter()
+                    .map(|(session, entry)| (entry.last_updated, session.clone()))
+                    .collect();
+                oldest.select_nth_unstable_by_key(excess - 1, |(last_updated, _)| *last_updated);
+                for (_, session) in &oldest[..excess] {
+                    sessions.remove(session);
+                }
+            }
             Ok(())
         })
     }
@@ -114,41 +461,46 @@ impl SignatureStore for MemorySignatureStore {
 #[derive(Debug)]
 pub(crate) struct ThoughtSignatures {
     store: alloc::sync::Arc<dyn SignatureStore>,
-    entries: RwLock<HashMap<SignatureKey, SignatureEntry>>,
+    sessions: RwLock<HashMap<String, SessionEntry>>,
 }
 
 impl ThoughtSignatures {
     pub(crate) async fn load(path: Option<PathBuf>) -> Self {
-        Self::with_store(alloc::sync::Arc::new(DiskSignatureStore { path })).await
+        let store = match SqliteSignatureStore::new(path).await {
+            Ok(store) => alloc::sync::Arc::new(store),
+            Err(err) => {
+                eprintln!("failed to initialize SQLite thought signature store: {err}");
+                alloc::sync::Arc::new(SqliteSignatureStore::new(None).await.unwrap())
+            }
+        };
+        Self::with_store(store).await
     }
 
     async fn with_store(store: alloc::sync::Arc<dyn SignatureStore>) -> Self {
         let stored = store.load().await.unwrap_or_default();
-        let mut entries = HashMap::new();
-        for entry in stored {
-            entries.insert(entry.key.clone(), entry);
-        }
-        let pruned = prune_entries(&mut entries, now_secs());
+        let mut sessions = stored;
+        let now = now_secs();
+        let pruned = prune_sessions(&mut sessions, now);
         let cache = Self {
             store,
-            entries: RwLock::new(entries),
+            sessions: RwLock::new(sessions),
         };
         if pruned {
-            let _ = cache.persist().await;
+            let cutoff = now.saturating_sub(RETENTION_SECS);
+            let _ = cache.store.prune(cutoff, MAX_SESSIONS).await;
         }
         cache
     }
 
     #[must_use]
     pub(crate) async fn get(&self, session: &str, tool_call_id: &str) -> Option<String> {
-        let key = SignatureKey {
-            session: session.to_owned(),
-            tool_call_id: tool_call_id.to_owned(),
-        };
-        let entries = self.entries.read().await;
-        let entry = entries.get(&key)?;
-        (now_secs().saturating_sub(entry.stored_at) <= RETENTION_SECS)
-            .then(|| entry.signature.clone())
+        let sessions = self.sessions.read().await;
+        let entry = sessions.get(session)?;
+        if now_secs().saturating_sub(entry.last_updated) <= RETENTION_SECS {
+            entry.signatures.get(tool_call_id).cloned()
+        } else {
+            None
+        }
     }
 
     pub(crate) async fn remember(
@@ -161,24 +513,22 @@ impl ThoughtSignatures {
             return Ok(());
         }
 
-        let key = SignatureKey {
-            session: session.to_owned(),
-            tool_call_id: tool_call_id.to_owned(),
-        };
-        let mut entries = self.entries.write().await;
         let now = now_secs();
-        entries.insert(
-            key.clone(),
-            SignatureEntry {
-                key,
-                signature: signature.to_owned(),
-                stored_at: now,
-            },
-        );
-        prune_entries(&mut entries, now);
-        let snapshot = entries.values().cloned().collect::<Vec<_>>();
-        drop(entries);
-        self.store.persist(&snapshot).await
+        {
+            let mut sessions = self.sessions.write().await;
+            let entry = sessions.entry(session.to_owned()).or_default();
+            entry.last_updated = now;
+            entry
+                .signatures
+                .insert(tool_call_id.to_owned(), signature.to_owned());
+            prune_sessions(&mut sessions, now);
+        }
+
+        self.store
+            .remember(session, tool_call_id, signature, now)
+            .await?;
+        let cutoff = now.saturating_sub(RETENTION_SECS);
+        self.store.prune(cutoff, MAX_SESSIONS).await
     }
 
     #[must_use]
@@ -233,10 +583,6 @@ impl ThoughtSignatures {
                     Some(id) => self.get(session, id).await,
                     None => None,
                 };
-                eprintln!(
-                    "[debug] thought_signature lookup: session={session:?}, tool_call_id={id:?}, found={}",
-                    resolved.is_some()
-                );
                 let fallback_used_for_call = resolved.is_none();
                 let signature = resolved
                     .clone()
@@ -300,14 +646,6 @@ impl ThoughtSignatures {
             }
         }
         collector.store(self, session).await;
-    }
-
-    async fn persist(&self) -> io::Result<()> {
-        let snapshot = {
-            let entries = self.entries.read().await;
-            entries.values().cloned().collect::<Vec<_>>()
-        };
-        self.store.persist(&snapshot).await
     }
 }
 
@@ -486,24 +824,24 @@ fn attach_signature(tool_call: &mut Value, signature: &str) -> bool {
     true
 }
 
-fn prune_entries(entries: &mut HashMap<SignatureKey, SignatureEntry>, now: u64) -> bool {
-    let before = entries.len();
+fn prune_sessions(sessions: &mut HashMap<String, SessionEntry>, now: u64) -> bool {
+    let before = sessions.len();
     let cutoff = now.saturating_sub(RETENTION_SECS);
-    entries.retain(|_, entry| entry.stored_at >= cutoff);
+    sessions.retain(|_, entry| entry.last_updated >= cutoff);
 
-    if entries.len() > MAX_ENTRIES {
-        let excess = entries.len() - MAX_ENTRIES;
-        let mut oldest: Vec<_> = entries
-            .values()
-            .map(|entry| (entry.stored_at, entry.key.clone()))
+    if sessions.len() > MAX_SESSIONS {
+        let excess = sessions.len() - MAX_SESSIONS;
+        let mut oldest: Vec<_> = sessions
+            .iter()
+            .map(|(session, entry)| (entry.last_updated, session.clone()))
             .collect();
-        oldest.select_nth_unstable_by_key(excess - 1, |(stored_at, _)| *stored_at);
-        for (_, key) in &oldest[..excess] {
-            entries.remove(key);
+        oldest.select_nth_unstable_by_key(excess - 1, |(last_updated, _)| *last_updated);
+        for (_, session) in &oldest[..excess] {
+            sessions.remove(session);
         }
     }
 
-    entries.len() != before
+    sessions.len() != before
 }
 
 fn now_secs() -> u64 {
@@ -521,7 +859,7 @@ mod tests {
     #[tokio::test]
     async fn remembers_and_reloads_signatures_from_memory_store() {
         let store = Arc::new(MemorySignatureStore {
-            entries: RwLock::new(Vec::new()),
+            sessions: RwLock::new(HashMap::new()),
         });
         let cache = ThoughtSignatures::with_store(store.clone()).await;
         cache
@@ -539,7 +877,7 @@ mod tests {
     #[tokio::test]
     async fn remembers_and_reloads_signatures_from_disk() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("thought-signatures.jsonl");
+        let path = dir.path().join("thought-signatures.db");
         let cache = ThoughtSignatures::load(Some(path.clone())).await;
         cache
             .remember("session", "call-1", "opaque-token")
@@ -553,42 +891,59 @@ mod tests {
         );
     }
 
-    #[test]
-    fn prunes_expired_entries_and_enforces_cap() {
-        let mut entries = HashMap::new();
-        let old_key = SignatureKey {
-            session: "session".into(),
-            tool_call_id: "old".into(),
-        };
-        entries.insert(
-            old_key.clone(),
-            SignatureEntry {
-                key: old_key,
-                signature: "expired".into(),
-                stored_at: 1,
+    #[tokio::test]
+    async fn migrates_legacy_jsonl_signatures_to_sqlite() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl_path = dir.path().join("thought-signatures.jsonl");
+        let legacy_entry = json!({
+            "key": {
+                "session": "legacy-session",
+                "tool_call_id": "legacy-call"
             },
+            "signature": "legacy-sig",
+            "stored_at": now_secs()
+        });
+        tokio::fs::write(
+            &jsonl_path,
+            format!("{}\n", serde_json::to_string(&legacy_entry).unwrap()),
+        )
+        .await
+        .unwrap();
+
+        let db_path = dir.path().join("thought-signatures.db");
+        let cache = ThoughtSignatures::load(Some(db_path)).await;
+        assert_eq!(
+            cache.get("legacy-session", "legacy-call").await.as_deref(),
+            Some("legacy-sig")
         );
-        for index in 0..=MAX_ENTRIES {
-            let key = SignatureKey {
-                session: "session".into(),
-                tool_call_id: index.to_string(),
+        assert!(!jsonl_path.exists());
+    }
+
+    #[test]
+    fn prunes_expired_sessions_and_enforces_cap() {
+        let mut sessions = HashMap::new();
+        let mut old_entry = SessionEntry {
+            last_updated: 1,
+            signatures: HashMap::new(),
+        };
+        old_entry.signatures.insert("old".into(), "expired".into());
+        sessions.insert("old-session".into(), old_entry);
+
+        for index in 0..=MAX_SESSIONS {
+            let session_name = format!("session-{index}");
+            let mut entry = SessionEntry {
+                last_updated: 2,
+                signatures: HashMap::new(),
             };
-            entries.insert(
-                key.clone(),
-                SignatureEntry {
-                    key,
-                    signature: "signature".into(),
-                    stored_at: 2,
-                },
-            );
+            entry
+                .signatures
+                .insert(index.to_string(), "signature".into());
+            sessions.insert(session_name, entry);
         }
 
-        assert!(prune_entries(&mut entries, RETENTION_SECS + 2));
-        assert_eq!(entries.len(), MAX_ENTRIES);
-        assert!(!entries.contains_key(&SignatureKey {
-            session: "session".into(),
-            tool_call_id: "old".into(),
-        }));
+        assert!(prune_sessions(&mut sessions, RETENTION_SECS + 2));
+        assert_eq!(sessions.len(), MAX_SESSIONS);
+        assert!(!sessions.contains_key("old-session"));
     }
 
     #[tokio::test]
@@ -597,7 +952,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("thought-signatures.jsonl");
+        let path = dir.path().join("thought-signatures.db");
         let cache = ThoughtSignatures::load(Some(path.clone())).await;
         cache
             .remember("session", "call-1", "opaque-token")
@@ -611,7 +966,7 @@ mod tests {
     #[tokio::test]
     async fn restores_cached_signatures_and_uses_fallback_on_miss() {
         let store = Arc::new(MemorySignatureStore {
-            entries: RwLock::new(Vec::new()),
+            sessions: RwLock::new(HashMap::new()),
         });
         let cache = ThoughtSignatures::with_store(store).await;
         cache
@@ -637,7 +992,7 @@ mod tests {
     #[tokio::test]
     async fn missing_tool_call_id_uses_skip_validator_and_reports_fallback() {
         let store = Arc::new(MemorySignatureStore {
-            entries: RwLock::new(Vec::new()),
+            sessions: RwLock::new(HashMap::new()),
         });
         let cache = ThoughtSignatures::with_store(store).await;
         let request = Bytes::from(
@@ -657,7 +1012,7 @@ mod tests {
     #[tokio::test]
     async fn exact_signature_is_not_shared_across_sessions() {
         let store = Arc::new(MemorySignatureStore {
-            entries: RwLock::new(Vec::new()),
+            sessions: RwLock::new(HashMap::new()),
         });
         let cache = ThoughtSignatures::with_store(store).await;
         cache
@@ -681,7 +1036,7 @@ mod tests {
     #[tokio::test]
     async fn keeps_existing_signatures_and_only_applies_message_signature_to_first_call() {
         let store = Arc::new(MemorySignatureStore {
-            entries: RwLock::new(Vec::new()),
+            sessions: RwLock::new(HashMap::new()),
         });
         let cache = ThoughtSignatures::with_store(store).await;
         let request = Bytes::from(
@@ -708,7 +1063,7 @@ mod tests {
     #[tokio::test]
     async fn adds_only_one_signature_to_a_parallel_tool_call_group() {
         let store = Arc::new(MemorySignatureStore {
-            entries: RwLock::new(Vec::new()),
+            sessions: RwLock::new(HashMap::new()),
         });
         let cache = ThoughtSignatures::with_store(store).await;
         cache
@@ -734,7 +1089,7 @@ mod tests {
     #[tokio::test]
     async fn handles_parallel_remember_calls() {
         let store = Arc::new(MemorySignatureStore {
-            entries: RwLock::new(Vec::new()),
+            sessions: RwLock::new(HashMap::new()),
         });
         let cache = Arc::new(ThoughtSignatures::with_store(store).await);
 
@@ -758,7 +1113,7 @@ mod tests {
     #[tokio::test]
     async fn captures_native_candidate_signature_from_raw_payload() {
         let store = Arc::new(MemorySignatureStore {
-            entries: RwLock::new(Vec::new()),
+            sessions: RwLock::new(HashMap::new()),
         });
         let cache = ThoughtSignatures::with_store(store).await;
         let native = json!({
@@ -782,7 +1137,7 @@ mod tests {
     #[tokio::test]
     async fn captures_signatures_from_buffered_and_streamed_tool_calls() {
         let store = Arc::new(MemorySignatureStore {
-            entries: RwLock::new(Vec::new()),
+            sessions: RwLock::new(HashMap::new()),
         });
         let cache = ThoughtSignatures::with_store(store).await;
         let buffered = json!({

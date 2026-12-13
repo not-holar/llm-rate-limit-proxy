@@ -42,6 +42,7 @@ humantime = "2.4.0"
 sse-stream = "0.3.0"
 mimalloc = "*"
 arc-swap = "*"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 
 [dev-dependencies]
 tokio = { version = "*", features = ["full"] }
