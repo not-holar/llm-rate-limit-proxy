@@ -1155,10 +1155,7 @@ async fn streaming_request_gets_heartbeat_and_body() {
     assert_eq!(r.status(), 200);
     assert_eq!(r.headers()["content-type"], "text/event-stream");
     let body = r.text().await.unwrap();
-    assert!(
-        body.contains(": 💓"),
-        "no heartbeat in stream: {body}"
-    );
+    assert!(body.contains(": 💓"), "no heartbeat in stream: {body}");
     assert!(body.contains("mock"), "no upstream body in stream: {body}");
 }
 
@@ -2290,5 +2287,41 @@ async fn a_streamed_anthropic_response_accounts_for_both_frames() {
     assert_eq!(
         row["truncated"], 1,
         "max_tokens in message_delta was not recorded as truncation"
+    );
+}
+
+/// Attaching a folder or large transcript in a client easily exceeds Axum's
+/// default 2 MiB `Bytes` extractor limit. The proxy route must accept larger
+/// bodies instead of rejecting them with 413 / connection abort before
+/// `proxy::handle` runs.
+#[tokio::test]
+async fn large_request_body_over_2mib_is_proxied() {
+    let mock = support::start_mock_upstream().await;
+    let s = Server::start().await;
+    let key = s
+        .complete_wizard_get_key("admin", "password123", "mock", &mock, "k1", "m")
+        .await;
+
+    let padding = "x".repeat(3 * 1024 * 1024);
+    let payload = serde_json::json!({
+        "model": "m",
+        "messages": [{"role": "user", "content": padding}],
+    })
+    .to_string();
+    assert!(payload.len() > 2 * 1024 * 1024);
+
+    let r = s
+        .client
+        .post(format!("{}/v1/chat/completions", s.base_url))
+        .header("authorization", format!("Bearer {key}"))
+        .header("content-type", "application/json")
+        .body(payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        r.status(),
+        200,
+        "large request body (> 2 MiB) should be proxied"
     );
 }

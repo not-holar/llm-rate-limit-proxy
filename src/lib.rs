@@ -25,7 +25,7 @@ use core::time::Duration;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use axum::extract::{Query, State};
+use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
@@ -519,7 +519,13 @@ pub async fn run() {
         .route("/login", get(auth::login_page).post(auth::login_submit))
         .route("/logout", post(auth::logout))
         .route("/setup", get(setup::setup_page).post(setup::setup_submit))
-        .route("/v1/{*path}", any(proxy::handle))
+        // Axum's default 2 MiB limit on `Bytes` rejects large prompts (e.g.
+        // attached folders or long agent transcripts) before `proxy::handle`
+        // runs, dropping the connection mid-upload.
+        .route(
+            "/v1/{*path}",
+            any(proxy::handle).layer(DefaultBodyLimit::max(512 * 1024 * 1024)), // 512 MiB
+        )
         // .route("/chat/{*path}", any(proxy::handle))
         .layer(axum::middleware::from_fn(security_headers))
         // Outermost: a refused source should not reach routing, auth, or the
