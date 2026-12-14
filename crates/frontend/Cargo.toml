@@ -12,6 +12,7 @@ gloo-timers = { version = "0.4.1", features = ["futures"] }
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4.80"
 futures = "0.3.34"
+llm-proxy-events = { path = "../events" }
 web-sys = { version = "0.3.107", features = [
     "Window",
     "Location",

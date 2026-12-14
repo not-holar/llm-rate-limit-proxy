@@ -1566,6 +1566,15 @@ fn handle_event(sessions: RwSignal<Vec<SessionState>>, env: EventEnvelope) {
         SessionEvent::StreamError { error, .. } => {
             append_log(&session, format!("[{t}] stream error: {error}"), "err");
         }
+        SessionEvent::ThoughtSignatureLookup {
+            found, not_found, ..
+        } => {
+            append_log(
+                &session,
+                format!("[{t}] found {found} matching thought signatures, didn't find {not_found}"),
+                if not_found > 0 { "warn" } else { "info" },
+            );
+        }
         SessionEvent::ThoughtSignatureFallbackUsed {
             lane,
             provider,

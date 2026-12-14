@@ -1020,20 +1020,30 @@ async fn handle_core(
             (out_body, None)
         };
 
-        if let Some(prepared) = fallback_result
-            && prepared.fallback_used
-        {
-            state.events.send(
-                session_id.clone(),
-                crate::events::SessionEvent::ThoughtSignatureFallbackUsed {
-                    client: client.clone(),
-                    lane: lane.to_string_brief(),
-                    provider: lane.provider.clone(),
-                    model: lane.model.clone(),
-                    tool_call_id: prepared.tool_call_id,
-                    reason: "missing_cached_signature".to_owned(),
-                },
-            );
+        if let Some(prepared) = fallback_result {
+            if prepared.found + prepared.not_found > 0 {
+                state.events.send(
+                    session_id.clone(),
+                    crate::events::SessionEvent::ThoughtSignatureLookup {
+                        client: client.clone(),
+                        found: prepared.found,
+                        not_found: prepared.not_found,
+                    },
+                );
+            }
+            if prepared.fallback_used {
+                state.events.send(
+                    session_id.clone(),
+                    crate::events::SessionEvent::ThoughtSignatureFallbackUsed {
+                        client: client.clone(),
+                        lane: lane.to_string_brief(),
+                        provider: lane.provider.clone(),
+                        model: lane.model.clone(),
+                        tool_call_id: prepared.tool_call_id,
+                        reason: "missing_cached_signature".to_owned(),
+                    },
+                );
+            }
         }
         let upstream_at = Instant::now();
 

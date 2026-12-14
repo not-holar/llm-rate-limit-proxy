@@ -10,7 +10,7 @@ keywords = ["proxy", "openai", "llm", "gateway", "rate-limiting"]
 categories = ["network-programming", "web-programming::http-server"]
 
 [workspace]
-members = ["crates/frontend"]
+members = ["crates/frontend", "crates/events"]
 
 [dependencies]
 axum = { version = "0.8.9" }
@@ -43,6 +43,7 @@ sse-stream = "0.3.0"
 mimalloc = "*"
 arc-swap = "*"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+llm-proxy-events = { path = "crates/events" }
 
 [dev-dependencies]
 tokio = { version = "*", features = ["full"] }

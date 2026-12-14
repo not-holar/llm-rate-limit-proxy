@@ -9,113 +9,13 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::http::StatusCode;
-use serde::Serialize;
 use tokio::sync::broadcast;
+
+pub use llm_proxy_events::{EventEnvelope, SessionEvent};
 
 /// Channel capacity for live dashboard subscribers. Slow subscribers that fall
 /// behind by more than this many events skip missed frames and keep streaming.
 const CHANNEL_CAPACITY: usize = 1024;
-
-/// A timestamped event envelope delivered over `GET /api/events`.
-#[derive(Debug, Clone, Serialize)]
-pub struct EventEnvelope {
-    /// Unix timestamp in milliseconds when the event was emitted.
-    pub ts: u64,
-    /// Conversation session (`s-{hash}`) or fallback request ID (`r-{id}`).
-    pub session_id: String,
-    /// Event payload.
-    #[serde(flatten)]
-    pub event: SessionEvent,
-}
-
-/// Structured lifecycle and diagnostic events emitted by the proxy data plane.
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum SessionEvent {
-    /// A new request entered the proxy for this session.
-    RequestStarted {
-        client: String,
-        model: String,
-        path: String,
-        stream: bool,
-    },
-    /// A new routing/retry attempt began within the current request.
-    AttemptStarted { client: String, attempt: usize },
-    /// Requested virtual model alias was not found in configuration.
-    UnknownModel { client: String, model: String },
-    /// Request is waiting in the dispatcher queue for a rate slot.
-    WaitingForSlot { client: String, model: String },
-    /// Dispatcher could not grant a permit; retrying after a short backoff.
-    NoPermit { client: String },
-    /// Selected lane is in cooldown; sleeping until it becomes available.
-    Sleeping {
-        client: String,
-        lane: String,
-        duration: String,
-    },
-    /// Cooldown sleep finished.
-    WokeUp { client: String },
-    /// Acquired a permit and selected a concrete upstream lane.
-    TryingLane { client: String, lane: String },
-    /// Sending the HTTP request to the upstream provider.
-    SendingUpstream { client: String },
-    /// Upstream HTTP request failed before a response was received.
-    UpstreamError { client: String, error: String },
-    /// Upstream returned response headers.
-    ResponseHeaders {
-        client: String,
-        status: u16,
-        mode: String,
-    },
-    /// SSE stream timed out with no activity.
-    StreamDry { client: String },
-    /// SSE stream encountered a transport or decoding error.
-    StreamError { client: String, error: String },
-    /// Upstream returned 200 OK with an empty completion.
-    EmptyCompletion { client: String },
-    /// Gemini tool history used Google's validator-bypass placeholder.
-    ThoughtSignatureFallbackUsed {
-        client: String,
-        lane: String,
-        provider: String,
-        model: String,
-        tool_call_id: Option<String>,
-        reason: String,
-    },
-    /// Upstream returned 200 OK with non-JSON body on a buffered request.
-    InvalidJson { client: String },
-    /// Failed to read the buffered response body.
-    PayloadError { client: String, error: String },
-    /// Lane was benched for a cooldown period.
-    LaneBenched {
-        client: String,
-        lane: String,
-        duration: String,
-        status: u16,
-    },
-    /// Lane was soft-excluded due to a non-retryable status.
-    LaneSoftExcluded {
-        client: String,
-        lane: String,
-        status: u16,
-    },
-    /// Client streaming expectation differed from upstream response mode.
-    SseMismatch {
-        client: String,
-        client_is_sse: bool,
-        upstream_is_sse: bool,
-    },
-    /// Request finished (successfully or with an error status).
-    RequestCompleted {
-        client: String,
-        status: u16,
-        model: String,
-        target_model: Option<String>,
-        key: Option<String>,
-        path: String,
-        duration: String,
-    },
-}
 
 /// Fan-out broadcaster for [`EventEnvelope`]s.
 #[derive(Debug, Clone)]
@@ -146,7 +46,7 @@ impl Broadcast {
     /// Log the event to stderr (when applicable) and broadcast it to all active
     /// dashboard subscribers.
     pub fn send(&self, session_id: impl Into<String>, event: SessionEvent) {
-        eprintln!("{event}");
+        eprintln!("{}", EventWrapper(event.clone()));
 
         let envelope = EventEnvelope {
             ts: unix_millis(),
@@ -166,10 +66,12 @@ fn unix_millis() -> u64 {
     u64::try_from(millis).unwrap_or(u64::MAX)
 }
 
-#[allow(clippy::too_many_lines)]
-impl core::fmt::Display for SessionEvent {
+pub struct EventWrapper(pub SessionEvent);
+
+impl core::fmt::Display for EventWrapper {
+    #[allow(clippy::too_many_lines)]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
+        match &self.0 {
             SessionEvent::RequestStarted { .. } | SessionEvent::AttemptStarted { .. } => {}
             SessionEvent::UnknownModel { client, model } => {
                 write!(f, "[{client}] Virtual model not found: {model}")?;
@@ -227,6 +129,20 @@ impl core::fmt::Display for SessionEvent {
             }
             SessionEvent::EmptyCompletion { client } => {
                 write!(f, "[{client}] ⚠️ Empty completion")?;
+            }
+            SessionEvent::ThoughtSignatureLookup {
+                client,
+                found,
+                not_found,
+            } => {
+                if matches!(not_found, 0) {
+                    write!(f, "[{client}] Found all {found} thought signatures.")?;
+                } else {
+                    write!(
+                        f,
+                        "[{client}] Found {found} matching thought signatures, didn't find {not_found}."
+                    )?;
+                }
             }
             SessionEvent::ThoughtSignatureFallbackUsed {
                 client,

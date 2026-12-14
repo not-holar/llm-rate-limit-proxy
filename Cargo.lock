@@ -773,6 +773,7 @@ dependencies = [
  "gloo-net 0.8.0",
  "gloo-timers",
  "leptos",
+ "llm-proxy-events",
  "serde",
  "serde_json",
  "wasm-bindgen",
@@ -1563,6 +1564,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "11d3d7f243d5c5a8b9bb5d6dd2b1602c0cb0b9db1621bafc7ed66e35ff9fe092"
 
 [[package]]
+name = "llm-proxy-events"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "llm-rate-limit-proxy"
 version = "0.2.0"
 dependencies = [
@@ -1574,6 +1582,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hmac",
  "humantime",
+ "llm-proxy-events",
  "mimalloc",
  "pbkdf2",
  "proptest",

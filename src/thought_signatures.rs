@@ -25,6 +25,8 @@ pub(crate) struct PrepareResult {
     pub(crate) body: Bytes,
     pub(crate) fallback_used: bool,
     pub(crate) tool_call_id: Option<String>,
+    pub(crate) found: usize,
+    pub(crate) not_found: usize,
 }
 
 #[derive(Deserialize)]
@@ -538,6 +540,8 @@ impl ThoughtSignatures {
                 body: body.clone(),
                 fallback_used: false,
                 tool_call_id: None,
+                found: 0,
+                not_found: 0,
             };
         };
         let Some(messages) = request
@@ -549,12 +553,16 @@ impl ThoughtSignatures {
                 body: body.clone(),
                 fallback_used: false,
                 tool_call_id: None,
+                found: 0,
+                not_found: 0,
             };
         };
 
         let mut changed = false;
         let mut fallback_used = false;
         let mut fallback_tool_call_id = None;
+        let mut found = 0usize;
+        let mut not_found = 0usize;
         for message in messages {
             if message.pointer("/role").and_then(Value::as_str) != Some("assistant")
                 || signature(message).is_some()
@@ -583,6 +591,11 @@ impl ThoughtSignatures {
                     Some(id) => self.get(session, id).await,
                     None => None,
                 };
+                if resolved.is_some() {
+                    found += 1;
+                } else {
+                    not_found += 1;
+                }
                 let fallback_used_for_call = resolved.is_none();
                 let signature = resolved
                     .clone()
@@ -606,12 +619,16 @@ impl ThoughtSignatures {
                 body,
                 fallback_used,
                 tool_call_id: fallback_tool_call_id,
+                found,
+                not_found,
             }
         } else {
             PrepareResult {
                 body: body.clone(),
                 fallback_used,
                 tool_call_id: fallback_tool_call_id,
+                found,
+                not_found,
             }
         }
     }
@@ -987,6 +1004,8 @@ mod tests {
             value.pointer("/messages/1/tool_calls/0/extra_content/google/thought_signature"),
             Some(&json!(SKIP_VALIDATOR))
         );
+        assert_eq!(prepared.found, 1);
+        assert_eq!(prepared.not_found, 1);
     }
 
     #[tokio::test]
