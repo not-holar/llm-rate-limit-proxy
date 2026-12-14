@@ -7,7 +7,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{RwLock, mpsc, oneshot};
 
 use bytes::Bytes;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 const RETENTION_SECS: u64 = 7 * 24 * 60 * 60;
@@ -27,20 +26,6 @@ pub(crate) struct PrepareResult {
     pub(crate) tool_call_id: Option<String>,
     pub(crate) found: usize,
     pub(crate) not_found: usize,
-}
-
-#[derive(Deserialize)]
-struct LegacySignatureKey {
-    #[serde(default)]
-    session: String,
-    tool_call_id: String,
-}
-
-#[derive(Deserialize)]
-struct LegacySignatureEntry {
-    key: LegacySignatureKey,
-    signature: String,
-    stored_at: u64,
 }
 
 type LoadFuture<'a> = Pin<
@@ -89,90 +74,37 @@ impl SqliteSignatureStore {
         let (init_tx, init_rx) = oneshot::channel();
 
         tokio::task::spawn_blocking(move || {
-            let mut conn = match (|| {
-                let (mut conn, jsonl_migration_path) = match path {
-                    Some(path) => {
-                        if let Some(parent) = path.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        let (jsonl_path, db_path) =
-                            if path.extension().and_then(|ext| ext.to_str()) == Some("jsonl") {
-                                (Some(path.clone()), path.with_extension("db"))
-                            } else {
-                                let jsonl_candidate = path.with_extension("jsonl");
-                                let jsonl_path = if jsonl_candidate.exists() {
-                                    Some(jsonl_candidate)
-                                } else {
-                                    None
-                                };
-                                (jsonl_path, path)
-                            };
-                        let conn =
-                            rusqlite::Connection::open(&db_path).map_err(io::Error::other)?;
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            let _ = std::fs::set_permissions(
-                                &db_path,
-                                std::fs::Permissions::from_mode(0o600),
-                            );
-                        }
-                        (conn, jsonl_path)
+            let mut connection = match (|| {
+                let mut connection = if let Some(path) = path {
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
                     }
-                    None => (
-                        rusqlite::Connection::open_in_memory().map_err(io::Error::other)?,
-                        None,
-                    ),
+
+                    let connection = rusqlite::Connection::open(&path).map_err(io::Error::other)?;
+
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ =
+                            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                    }
+
+                    connection
+                } else {
+                    rusqlite::Connection::open_in_memory().map_err(io::Error::other)?
                 };
 
-                conn.execute_batch(
-                    "PRAGMA journal_mode = WAL;
+                connection
+                    .execute_batch(
+                        "PRAGMA journal_mode = WAL;
                            PRAGMA synchronous = NORMAL;
                            PRAGMA foreign_keys = ON;",
-                )
-                .map_err(io::Error::other)?;
+                    )
+                    .map_err(io::Error::other)?;
 
-                Self::init_tables(&mut conn)?;
+                Self::init_tables(&mut connection)?;
 
-                if let Some(jsonl_path) = jsonl_migration_path
-                    && jsonl_path.exists()
-                    && let Ok(contents) = std::fs::read_to_string(&jsonl_path)
-                    && let Ok(tx) = conn.transaction()
-                {
-                    {
-                        if let (Ok(mut session_stmt), Ok(mut sig_stmt)) = (
-                            tx.prepare(
-                                "INSERT INTO sessions (session_id, last_updated) VALUES (?1, ?2)
-                                       ON CONFLICT(session_id) DO UPDATE SET last_updated = MAX(last_updated, excluded.last_updated)
-                                       RETURNING id",
-                            ),
-                            tx.prepare(
-                                "INSERT OR REPLACE INTO thought_signatures (session_pk, tool_call_id, signature)
-                                       VALUES (?1, ?2, ?3)",
-                            ),
-                        ) {
-                            for line in contents.lines() {
-                                if let Ok(entry) = serde_json::from_str::<LegacySignatureEntry>(line) {
-                                    let stored_at_i64 =
-                                        i64::try_from(entry.stored_at).unwrap_or(i64::MAX);
-                                    if let Ok(session_pk) = session_stmt.query_row(
-                                        rusqlite::params![entry.key.session, stored_at_i64],
-                                        |row| row.get::<_, i64>(0),
-                                    ) {
-                                        let _ = sig_stmt.execute(rusqlite::params![
-                                            session_pk,
-                                            entry.key.tool_call_id,
-                                            entry.signature,
-                                        ]);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    let _ = tx.commit();
-                    let _ = std::fs::remove_file(jsonl_path);
-                }
-                Ok::<_, io::Error>(conn)
+                Ok::<_, io::Error>(connection)
             })() {
                 Ok(conn) => {
                     let _ = init_tx.send(Ok(()));
@@ -188,7 +120,7 @@ impl SqliteSignatureStore {
                 match msg {
                     DbMessage::Load(reply) => {
                         let res = (|| {
-                            let mut stmt = conn
+                            let mut stmt = connection
                                 .prepare(
                                     "SELECT s.session_id, s.last_updated, ts.tool_call_id, ts.signature
                                            FROM sessions s
@@ -225,7 +157,7 @@ impl SqliteSignatureStore {
                         reply,
                     } => {
                         let res = (|| {
-                            let tx = conn.transaction().map_err(io::Error::other)?;
+                            let tx = connection.transaction().map_err(io::Error::other)?;
                             let now_i64 = i64::try_from(now).unwrap_or(i64::MAX);
                             let session_pk: i64 = tx
                                 .query_row(
@@ -257,13 +189,14 @@ impl SqliteSignatureStore {
                     } => {
                         let res = (|| {
                             let cutoff_i64 = i64::try_from(cutoff).unwrap_or(i64::MAX);
-                            conn.execute(
-                                "DELETE FROM sessions WHERE last_updated < ?1",
-                                rusqlite::params![cutoff_i64],
-                            )
-                            .map_err(io::Error::other)?;
+                            connection
+                                .execute(
+                                    "DELETE FROM sessions WHERE last_updated < ?1",
+                                    rusqlite::params![cutoff_i64],
+                                )
+                                .map_err(io::Error::other)?;
 
-                            let count_i64: i64 = conn
+                            let count_i64: i64 = connection
                                 .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
                                 .unwrap_or(0);
                             let count = usize::try_from(count_i64.max(0)).unwrap_or(0);
@@ -271,7 +204,7 @@ impl SqliteSignatureStore {
                             if count > max_sessions {
                                 let excess = count - max_sessions;
                                 let excess_i64 = i64::try_from(excess).unwrap_or(i64::MAX);
-                                conn.execute(
+                                connection.execute(
                                     "DELETE FROM sessions WHERE id IN (
                                                  SELECT id FROM sessions ORDER BY last_updated ASC LIMIT ?1
                                              )",
@@ -906,34 +839,6 @@ mod tests {
             reload.get("session", "call-1").await.as_deref(),
             Some("opaque-token")
         );
-    }
-
-    #[tokio::test]
-    async fn migrates_legacy_jsonl_signatures_to_sqlite() {
-        let dir = tempfile::tempdir().unwrap();
-        let jsonl_path = dir.path().join("thought-signatures.jsonl");
-        let legacy_entry = json!({
-            "key": {
-                "session": "legacy-session",
-                "tool_call_id": "legacy-call"
-            },
-            "signature": "legacy-sig",
-            "stored_at": now_secs()
-        });
-        tokio::fs::write(
-            &jsonl_path,
-            format!("{}\n", serde_json::to_string(&legacy_entry).unwrap()),
-        )
-        .await
-        .unwrap();
-
-        let db_path = dir.path().join("thought-signatures.db");
-        let cache = ThoughtSignatures::load(Some(db_path)).await;
-        assert_eq!(
-            cache.get("legacy-session", "legacy-call").await.as_deref(),
-            Some("legacy-sig")
-        );
-        assert!(!jsonl_path.exists());
     }
 
     #[test]
