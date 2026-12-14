@@ -947,10 +947,7 @@ mod tests {
 
         let cache = crate::thought_signatures::ThoughtSignatures::load(None).await;
         cache
-            .capture_sse_response(
-                &Bytes::from(converted),
-                "session",
-            )
+            .capture_sse_response(&Bytes::from(converted), "session")
             .await;
         let tool_call_id = chunks[0]["choices"][0]["delta"]["tool_calls"][0]["id"]
             .as_str()
