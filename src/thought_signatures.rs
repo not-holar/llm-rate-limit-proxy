@@ -21,11 +21,11 @@ struct SessionEntry {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PrepareResult {
-    pub(crate) body: Bytes,
-    pub(crate) fallback_used: bool,
-    pub(crate) tool_call_id: Option<String>,
-    pub(crate) found: usize,
-    pub(crate) not_found: usize,
+    pub body: Bytes,
+    pub fallback_used: bool,
+    pub tool_call_id: Option<String>,
+    pub found: usize,
+    pub not_found: usize,
 }
 
 type LoadFuture<'a> = Pin<
