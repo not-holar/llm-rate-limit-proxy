@@ -163,9 +163,28 @@ impl Catalog {
     }
 }
 
-/// Pull the `data` array out of an OpenAI-shaped catalog response.
+/// Pull the `data` array out of an OpenAI-shaped catalog response, or the `models`
+/// array out of a Gemini-shaped one.
 #[must_use]
 pub fn extract(body: &Value) -> Vec<Value> {
+    if let Some(models) = body.get("models").and_then(|m| m.as_array()) {
+        return models
+            .iter()
+            .map(|m| {
+                let name = m
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .unwrap_or_default()
+                    .strip_prefix("models/")
+                    .unwrap_or_default();
+                json!({
+                    "id": name,
+                    "object": "model",
+                    "owned_by": "google",
+                })
+            })
+            .collect();
+    }
     body.get("data")
         .and_then(|d| d.as_array())
         .cloned()

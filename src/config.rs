@@ -112,6 +112,9 @@ pub enum Protocol {
     /// `POST /v1/messages` with `x-api-key` and `anthropic-version`.
     #[serde(rename = "anthropic")]
     Anthropic,
+    /// Google's native Gemini API (`generativelanguage.googleapis.com`).
+    #[serde(rename = "gemini")]
+    Gemini,
 }
 
 impl Protocol {
@@ -132,6 +135,7 @@ impl Protocol {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProtocolShape {
     Anthropic,
+    Gemini,
     OpenAI,
 }
 
@@ -140,6 +144,7 @@ impl From<Protocol> for ProtocolShape {
         match p {
             Protocol::OpenAi | Protocol::OpenAiGemini => ProtocolShape::OpenAI,
             Protocol::Anthropic => ProtocolShape::Anthropic,
+            Protocol::Gemini => ProtocolShape::Gemini,
         }
     }
 }

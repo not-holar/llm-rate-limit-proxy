@@ -452,24 +452,25 @@ fn build_request(
     }
     match permit.protocol {
         Protocol::OpenAi | Protocol::OpenAiGemini => {
-            rb.header("authorization", format!("Bearer {}", permit.key))
+            rb = rb.header("authorization", format!("Bearer {}", permit.key));
         }
         // Anthropic authenticates with `x-api-key` and requires a version on every
         // request. A client that sent its own version keeps it: that header pins
         // the response shape it is prepared to parse, which is its call, not ours.
         Protocol::Anthropic => {
-            let rb = rb.header("x-api-key", permit.key.as_str());
-            if fwd_headers
+            rb = rb.header("x-api-key", permit.key.as_str());
+            if !fwd_headers
                 .iter()
                 .any(|(n, _)| n.eq_ignore_ascii_case("anthropic-version"))
             {
-                rb
-            } else {
-                rb.header("anthropic-version", ANTHROPIC_VERSION)
+                rb = rb.header("anthropic-version", ANTHROPIC_VERSION);
             }
         }
+        Protocol::Gemini => {
+            rb = rb.header("x-goog-api-key", permit.key.as_str());
+        }
     }
-    .body(body)
+    rb.body(body)
 }
 
 // --- Model catalog -----------------------------------------------------------
@@ -523,11 +524,12 @@ async fn fetch_catalog(
         state.dispatch.acquire_for(Some(provider), None, None),
     )
     .await??;
-    let rb = state.http.get(format!(
-        "{}{}/models",
-        permit.base_url,
-        if permit.no_v1 { "" } else { "/v1" }
-    ));
+    let path = match permit.protocol {
+        Protocol::Gemini => "/v1beta/models",
+        _ if permit.no_v1 => "/models",
+        _ => "/v1/models",
+    };
+    let rb = state.http.get(format!("{}{}", permit.base_url, path));
     let rb = match permit.protocol {
         Protocol::OpenAi | Protocol::OpenAiGemini => {
             rb.header("authorization", format!("Bearer {}", permit.key))
@@ -535,6 +537,7 @@ async fn fetch_catalog(
         Protocol::Anthropic => rb
             .header("x-api-key", permit.key.as_str())
             .header("anthropic-version", ANTHROPIC_VERSION),
+        Protocol::Gemini => rb.header("x-goog-api-key", permit.key.as_str()),
     };
     let resp = rb.send().await.ok()?;
     if !resp.status().is_success() {
@@ -997,6 +1000,15 @@ async fn handle_core(
         );
 
         let out_body = rewrite_model(&request_body, Some(lane.model.as_str()));
+        let out_body = if lane.protocol == Protocol::Gemini {
+            crate::gemini_openai::openai_to_native(
+                serde_json::from_slice(&out_body).unwrap_or_default(),
+            )
+            .to_string()
+            .into()
+        } else {
+            out_body
+        };
         let (out_body, did_inject_usage) =
             if !skip_usage_injection && client_is_sse && lane.protocol.is_openai_compatible() {
                 match serde_json::from_slice::<serde_json::Value>(&out_body)
@@ -1056,13 +1068,24 @@ async fn handle_core(
 
         let deadline = upstream_at.checked_add(Duration::from_mins(15));
 
+        let upstream_path = if lane.protocol == Protocol::Gemini {
+            let method = if client_is_sse {
+                "streamGenerateContent"
+            } else {
+                "generateContent"
+            };
+            format!("/v1beta/models/{}:{}", lane.model, method)
+        } else {
+            path.clone()
+        };
+
         let upstream = with_deadline(
             deadline,
             build_request(
                 &state,
                 &permit,
                 &request_method,
-                &path,
+                &upstream_path,
                 &fwd_headers,
                 out_body,
             )
@@ -1305,7 +1328,10 @@ async fn handle_core(
 
                     if let Ok(parsed_payload) = maybe_json {
                         if status == Some(StatusCode::OK) {
-                            if is_empty_completion(&parsed_payload) {
+                            let is_embeddings = path.ends_with("/embeddings")
+                                || path.contains(":embedContent")
+                                || path.contains(":batchEmbedContents");
+                            if is_empty_completion(&parsed_payload, is_embeddings) {
                                 state.events.send(
                                     session_id.clone(),
                                     crate::events::SessionEvent::EmptyCompletion {
@@ -1377,7 +1403,9 @@ async fn handle_core(
         match payload {
             // All is well, forward to the client
             Ok(payload) => {
-                let payload = if lane.protocol == Protocol::OpenAiGemini {
+                let payload = if lane.protocol == Protocol::OpenAiGemini
+                    || lane.protocol == Protocol::Gemini
+                {
                     if upstream_is_sse {
                         state
                             .thought_signatures
@@ -1491,10 +1519,12 @@ async fn handle_core(
             // Something went wrong, retry, but take action accordingly first
             Err(maybe_error_json) => {
                 let json_status = match lane.protocol {
-                    Protocol::OpenAi | Protocol::OpenAiGemini => maybe_error_json
-                        .as_ref()
-                        .and_then(|x| x.pointer("/error/code").or_else(|| x.pointer("/code")))
-                        .and_then(serde_json::Value::as_u64),
+                    Protocol::OpenAi | Protocol::OpenAiGemini | Protocol::Gemini => {
+                        maybe_error_json
+                            .as_ref()
+                            .and_then(|x| x.pointer("/error/code").or_else(|| x.pointer("/code")))
+                            .and_then(serde_json::Value::as_u64)
+                    }
 
                     Protocol::Anthropic => match maybe_error_json
                         .as_ref()
@@ -1515,24 +1545,26 @@ async fn handle_core(
                 };
 
                 let json_retry_after = match lane.protocol {
-                    Protocol::OpenAi | Protocol::OpenAiGemini => maybe_error_json
-                        .as_ref()
-                        .and_then(|x| {
-                            x.pointer("/error/details")
-                                .or_else(|| x.pointer("/0/error/details"))
-                        })
-                        .and_then(serde_json::Value::as_array)
-                        .iter()
-                        .flat_map(|x| x.iter())
-                        .find_map(|x| x.pointer("/retryDelay"))
-                        .and_then(serde_json::Value::as_str)
-                        // .inspect(|unparsed_retry_after_from_json| {
-                        //     eprintln!("[{client}] Unparsed retry-after from JSON: {unparsed_retry_after_from_json}");
-                        // })
-                        .and_then(|x| x.strip_suffix("s"))
-                        .map(str::parse)
-                        .and_then(Result::ok)
-                        .map(Duration::from_secs_f64),
+                    Protocol::OpenAi | Protocol::OpenAiGemini | Protocol::Gemini => {
+                        maybe_error_json
+                            .as_ref()
+                            .and_then(|x| {
+                                x.pointer("/error/details")
+                                    .or_else(|| x.pointer("/0/error/details"))
+                            })
+                            .and_then(serde_json::Value::as_array)
+                            .iter()
+                            .flat_map(|x| x.iter())
+                            .find_map(|x| x.pointer("/retryDelay"))
+                            .and_then(serde_json::Value::as_str)
+                            // .inspect(|unparsed_retry_after_from_json| {
+                            //     eprintln!("[{client}] Unparsed retry-after from JSON: {unparsed_retry_after_from_json}");
+                            // })
+                            .and_then(|x| x.strip_suffix("s"))
+                            .map(str::parse)
+                            .and_then(Result::ok)
+                            .map(Duration::from_secs_f64)
+                    }
                     Protocol::Anthropic => None,
                 };
 
@@ -1841,10 +1873,47 @@ fn is_anthropic_sse_visible(value: &serde_json::Value) -> bool {
             })
 }
 
-fn is_empty_completion(v: &serde_json::Value) -> bool {
+fn is_empty_embedding(obj: &serde_json::Map<String, serde_json::Value>) -> bool {
+    // OpenAI format: {"data": [{"embedding": [...], "index": 0}]}
+    if let Some(data) = obj.get("data").and_then(serde_json::Value::as_array) {
+        return data.is_empty()
+            || data.iter().any(|item| {
+                item.get("embedding")
+                    .and_then(serde_json::Value::as_array)
+                    .is_none_or(Vec::is_empty)
+                    || item.get("index").is_none()
+            });
+    }
+    // Gemini format: {"embedding": {"values": [...]}} or {"embeddings": [...]}
+    if let Some(emb) = obj.get("embedding").and_then(serde_json::Value::as_object) {
+        return emb
+            .get("values")
+            .and_then(serde_json::Value::as_array)
+            .is_none_or(Vec::is_empty);
+    }
+    if let Some(embs) = obj.get("embeddings").and_then(serde_json::Value::as_array) {
+        return embs.is_empty()
+            || embs.iter().any(|emb| {
+                emb.get("values")
+                    .and_then(serde_json::Value::as_array)
+                    .is_none_or(Vec::is_empty)
+            });
+    }
+    true
+}
+
+fn is_empty_completion(v: &serde_json::Value, is_embeddings: bool) -> bool {
     let Some(obj) = v.as_object() else {
         return false;
     };
+
+    if obj.contains_key("error") {
+        return false;
+    }
+
+    if is_embeddings {
+        return is_empty_embedding(obj);
+    }
 
     let object_type = obj.get("object").and_then(|o| o.as_str());
     if matches!(
@@ -1862,7 +1931,7 @@ fn is_empty_completion(v: &serde_json::Value) -> bool {
         return false;
     }
 
-    if obj.contains_key("error") || obj.contains_key("data") {
+    if obj.contains_key("data") {
         return false;
     }
 
@@ -1994,7 +2063,7 @@ fn is_gemini_part_non_empty(part: &serde_json::Value) -> bool {
 //         state.context_limits.learn(model, n);
 //     }
 //     if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&payload) {
-//         if status.is_success() && is_empty_completion(&v) {
+//         if status.is_success() && is_empty_completion(&v, false) {
 //             return err(
 //                 StatusCode::BAD_REQUEST,
 //                 "empty_completion",
@@ -2589,70 +2658,138 @@ mod tests {
             r#"{"id":"","choices":[],"created":0,"model":"","object":"chat.completion","usage":null}"#,
         );
         assert!(
-            is_empty_completion(&overflowed),
+            is_empty_completion(&overflowed, false),
             "an empty choices array is never a valid completion"
         );
 
         // Choices empty without object: "chat.completion"
-        assert!(is_empty_completion(&json(r#"{"id":"1","choices":[]}"#)));
+        assert!(is_empty_completion(
+            &json(r#"{"id":"1","choices":[]}"#),
+            false
+        ));
 
         // Choices with empty, null, or whitespace content and no tool calls
-        assert!(is_empty_completion(&json(
-            r#"{"choices":[{"message":{"role":"assistant","content":""}}]}"#
-        )));
-        assert!(is_empty_completion(&json(
-            r#"{"choices":[{"message":{"role":"assistant","content":"  \n\t"}}]}"#
-        )));
-        assert!(is_empty_completion(&json(
-            r#"{"choices":[{"message":{"role":"assistant","content":null}}]}"#
-        )));
-        assert!(is_empty_completion(&json(
-            r#"{"choices":[{"message":{"role":"assistant"}}]}"#
-        )));
+        assert!(is_empty_completion(
+            &json(r#"{"choices":[{"message":{"role":"assistant","content":""}}]}"#),
+            false
+        ));
+        assert!(is_empty_completion(
+            &json(r#"{"choices":[{"message":{"role":"assistant","content":"  \n\t"}}]}"#),
+            false
+        ));
+        assert!(is_empty_completion(
+            &json(r#"{"choices":[{"message":{"role":"assistant","content":null}}]}"#),
+            false
+        ));
+        assert!(is_empty_completion(
+            &json(r#"{"choices":[{"message":{"role":"assistant"}}]}"#),
+            false
+        ));
 
         // Anthropic format empty completions
-        assert!(is_empty_completion(&json(
-            r#"{"type":"message","role":"assistant","content":[]}"#
-        )));
-        assert!(is_empty_completion(&json(
-            r#"{"type":"message","role":"assistant","content":[{"type":"text","text":""}]}"#
-        )));
+        assert!(is_empty_completion(
+            &json(r#"{"type":"message","role":"assistant","content":[]}"#),
+            false
+        ));
+        assert!(is_empty_completion(
+            &json(r#"{"type":"message","role":"assistant","content":[{"type":"text","text":""}]}"#),
+            false
+        ));
 
         // A real answer, a streaming chunk, tool calls, and an unrelated 200 must all pass.
-        assert!(!is_empty_completion(&json(
-            r#"{"object":"chat.completion","choices":[{"message":{"content":"hi"}}]}"#
-        )));
-        assert!(!is_empty_completion(&json(
-            r#"{"object":"chat.completion.chunk","choices":[]}"#
-        )));
-        assert!(!is_empty_completion(&json(r#"{"data":[{"id":"m"}]}"#)));
+        assert!(!is_empty_completion(
+            &json(r#"{"object":"chat.completion","choices":[{"message":{"content":"hi"}}]}"#),
+            false
+        ));
+        assert!(!is_empty_completion(
+            &json(r#"{"object":"chat.completion.chunk","choices":[]}"#),
+            false
+        ));
+        assert!(!is_empty_completion(
+            &json(r#"{"data":[{"id":"m"}]}"#),
+            false
+        ));
 
         // Tool calls are valid completions, not empty
-        assert!(!is_empty_completion(&json(
-            r#"{"choices":[{"message":{"content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"}}]}}]}"#
-        )));
-        assert!(!is_empty_completion(&json(
-            r#"{"choices":[{"message":{"content":null,"reasoning_content":"thinking only"}}]}"#
-        )));
-        assert!(!is_empty_completion(&json(
-            r#"{"type":"message","role":"assistant","content":[{"type":"tool_use","id":"1","name":"f","input":{}}]}"#
-        )));
+        assert!(!is_empty_completion(
+            &json(
+                r#"{"choices":[{"message":{"content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"}}]}}]}"#
+            ),
+            false
+        ));
+        assert!(!is_empty_completion(
+            &json(
+                r#"{"choices":[{"message":{"content":null,"reasoning_content":"thinking only"}}]}"#
+            ),
+            false
+        ));
+        assert!(!is_empty_completion(
+            &json(
+                r#"{"type":"message","role":"assistant","content":[{"type":"tool_use","id":"1","name":"f","input":{}}]}"#
+            ),
+            false
+        ));
         // Thinking blocks in Anthropic format are valid completions
-        assert!(!is_empty_completion(&json(
-            r#"{"type":"message","role":"assistant","content":[{"type":"thinking","thinking":"let me think..."}]}"#
-        )));
-        assert!(!is_empty_completion(&json(
-            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","args":{"q":"x"}}}]}}]}"#
-        )));
-        assert!(!is_empty_completion(&json(
-            r#"{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"aW1n"}}]}}]}"#
-        )));
-        assert!(!is_empty_completion(&json(
-            r#"{"candidates":[{"content":{"parts":[{"customBlock":{"opaque":true}}]}}]}"#
-        )));
-        assert!(is_empty_completion(&json(
-            r#"{"candidates":[{"content":{"parts":[{"thoughtSignature":"opaque"}]}}]}"#
-        )));
+        assert!(!is_empty_completion(
+            &json(
+                r#"{"type":"message","role":"assistant","content":[{"type":"thinking","thinking":"let me think..."}]}"#
+            ),
+            false
+        ));
+        assert!(!is_empty_completion(
+            &json(
+                r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","args":{"q":"x"}}}]}}]}"#
+            ),
+            false
+        ));
+        assert!(!is_empty_completion(
+            &json(
+                r#"{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"aW1n"}}]}}]}"#
+            ),
+            false
+        ));
+        assert!(!is_empty_completion(
+            &json(r#"{"candidates":[{"content":{"parts":[{"customBlock":{"opaque":true}}]}}]}"#),
+            false
+        ));
+        assert!(is_empty_completion(
+            &json(r#"{"candidates":[{"content":{"parts":[{"thoughtSignature":"opaque"}]}}]}"#),
+            false
+        ));
+    }
+
+    #[test]
+    fn embedding_responses_require_content_and_index() {
+        assert!(is_empty_completion(&json(r#"{"data":[]}"#), true));
+        assert!(is_empty_completion(
+            &json(r#"{"data":[{"embedding":[]}]}"#),
+            true
+        ));
+        assert!(is_empty_completion(
+            &json(r#"{"data":[{"embedding":[0.1]}]}"#),
+            true
+        ));
+        assert!(!is_empty_completion(
+            &json(r#"{"data":[{"embedding":[0.1],"index":0}]}"#),
+            true
+        ));
+        assert!(is_empty_completion(
+            &json(r#"{"embedding":{"values":[]}}"#),
+            true
+        ));
+        assert!(!is_empty_completion(
+            &json(r#"{"embedding":{"values":[0.1]}}"#),
+            true
+        ));
+        assert!(is_empty_completion(&json(r#"{"embeddings":[]}"#), true));
+        assert!(is_empty_completion(
+            &json(r#"{"embeddings":[{"values":[]}]}"#),
+            true
+        ));
+        assert!(!is_empty_completion(
+            &json(r#"{"embeddings":[{"values":[0.1]}]}"#),
+            true
+        ));
     }
 
     #[test]

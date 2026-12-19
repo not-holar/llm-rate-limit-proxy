@@ -847,6 +847,7 @@ fn ProviderSettings(data: serde_json::Value, controller: SettingsController) -> 
                     <option value="openai">"OpenAI compatible"</option>
                     <option value="openai-gemini">"OpenAI Gemini"</option>
                     <option value="anthropic">"Anthropic"</option>
+                    <option value="gemini">"Gemini"</option>
                 </select>
                 <label class="settings-check"><input name="no_v1" type="checkbox" value="true" /> "Do not add /v1"</label>
                 <button class="btn btn-sm" type="submit" prop:disabled=move || controller.pending.get()>"Add provider"</button>

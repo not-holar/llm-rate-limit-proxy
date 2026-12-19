@@ -403,10 +403,8 @@ pub async fn run() {
     // pruned is not a lifetime total.
     let ledger = Arc::new(ledger::Ledger::load(Some(data_dir.join("usage.json"))));
     let thought_signatures = Arc::new(
-        thought_signatures::ThoughtSignatures::load(Some(
-            data_dir.join("thought-signatures.jsonl"),
-        ))
-        .await,
+        thought_signatures::ThoughtSignatures::load(Some(data_dir.join("thought-signatures.db")))
+            .await,
     );
 
     // Undocumented test knob; 60s is the contract. Lets pacing tests run fast.
@@ -524,6 +522,10 @@ pub async fn run() {
         // runs, dropping the connection mid-upload.
         .route(
             "/v1/{*path}",
+            any(proxy::handle).layer(DefaultBodyLimit::max(512 * 1024 * 1024)), // 512 MiB
+        )
+        .route(
+            "/v1beta/{*path}",
             any(proxy::handle).layer(DefaultBodyLimit::max(512 * 1024 * 1024)), // 512 MiB
         )
         // .route("/chat/{*path}", any(proxy::handle))

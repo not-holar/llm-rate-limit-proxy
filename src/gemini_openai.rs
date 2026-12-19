@@ -20,12 +20,115 @@ pub(crate) fn convert_buffered(body: &Bytes) -> Bytes {
     };
     if response.get("choices").is_some() {
         normalize_openai_response(&mut response);
+    } else if response.get("data").is_some()
+        && response.get("object").and_then(Value::as_str) == Some("list")
+    {
+        normalize_openai_embeddings(&mut response);
     } else if response.get("candidates").is_some() {
         response = native_response_to_openai(response);
+    } else if response.get("embedding").is_some() || response.get("embeddings").is_some() {
+        response = native_embeddings_to_openai(response);
+    } else if response.get("messages").is_some() {
+        response = openai_to_native(response);
     } else {
         return body.clone();
     }
     serde_json::to_vec(&response).map_or_else(|_| body.clone(), Bytes::from)
+}
+
+pub(crate) fn openai_to_native(mut body: Value) -> Value {
+    let Some(object) = body.as_object_mut() else {
+        return body;
+    };
+    let messages = object.remove("messages").unwrap_or_default();
+    let mut contents = Vec::new();
+    if let Some(messages) = messages.as_array() {
+        for message in messages {
+            let role = message
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("user");
+            let role = match role {
+                "assistant" => "model",
+                _ => "user",
+            };
+            let content = message.get("content").cloned().unwrap_or(Value::Null);
+            let mut parts = Vec::new();
+            match content {
+                Value::String(text) => parts.push(json!({"text": text})),
+                Value::Array(array) => {
+                    for part in array {
+                        if let Some(text) = part.get("text").and_then(Value::as_str) {
+                            parts.push(json!({"text": text}));
+                        } else if let Some(image_url) =
+                            part.pointer("/image_url/url").and_then(Value::as_str)
+                            && let Some((mime, data)) = parse_data_uri(image_url)
+                        {
+                            parts.push(json!({"inline_data": {"mime_type": mime, "data": data}}));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if !parts.is_empty() {
+                contents.push(json!({"role": role, "parts": parts}));
+            }
+        }
+    }
+
+    let mut native = json!({ "contents": contents });
+    if let Some(native_obj) = native.as_object_mut() {
+        if let Some(temp) = object.remove("temperature") {
+            native_obj.insert(
+                "generationConfig".to_owned(),
+                json!({ "temperature": temp }),
+            );
+        }
+        if let Some(max_tokens) = object
+            .remove("max_tokens")
+            .or_else(|| object.remove("max_completion_tokens"))
+        {
+            native_obj
+                .entry("generationConfig".to_owned())
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .unwrap()
+                .insert("maxOutputTokens".to_owned(), max_tokens);
+        }
+        if let Some(stop) = object.remove("stop") {
+            native_obj
+                .entry("generationConfig".to_owned())
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .unwrap()
+                .insert("stopSequences".to_owned(), stop);
+        }
+        if let Some(tools) = object.remove("tools") {
+            let mut native_tools = Vec::new();
+            let mut function_declarations = Vec::new();
+            if let Some(tools) = tools.as_array() {
+                for tool in tools {
+                    if tool.get("type").and_then(Value::as_str) == Some("function")
+                        && let Some(func) = tool.get("function")
+                    {
+                        function_declarations.push(func.clone());
+                    }
+                }
+            }
+            if !function_declarations.is_empty() {
+                native_tools.push(json!({ "function_declarations": function_declarations }));
+                native_obj.insert("tools".to_owned(), Value::Array(native_tools));
+            }
+        }
+    }
+    native
+}
+
+fn parse_data_uri(uri: &str) -> Option<(&str, &str)> {
+    let uri = uri.strip_prefix("data:")?;
+    let (mime, rest) = uri.split_once(';')?;
+    let data = rest.strip_prefix("base64,")?;
+    Some((mime, data))
 }
 
 pub(crate) fn convert_sse(body: &Bytes) -> Bytes {
@@ -97,6 +200,19 @@ fn normalize_openai_response(response: &mut Value) {
             continue;
         };
         normalize_message(message, None);
+    }
+}
+
+fn normalize_openai_embeddings(response: &mut Value) {
+    let Some(data) = response.get_mut("data").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for (position, item) in data.iter_mut().enumerate() {
+        if let Some(item) = item.as_object_mut()
+            && !item.contains_key("index")
+        {
+            item.insert("index".to_owned(), json!(position));
+        }
     }
 }
 
@@ -508,6 +624,41 @@ fn native_response_to_openai(mut response: Value) -> Value {
     output
 }
 
+fn native_embeddings_to_openai(mut response: Value) -> Value {
+    let Some(object) = response.as_object_mut() else {
+        return response;
+    };
+    let mut data = Vec::new();
+    if let Some(embeddings) = object
+        .remove("embeddings")
+        .and_then(|v| v.as_array().cloned())
+    {
+        for (index, emb) in embeddings.into_iter().enumerate() {
+            if let Some(values) = emb.get("values") {
+                data.push(json!({
+                    "object": "embedding",
+                    "embedding": values,
+                    "index": index
+                }));
+            }
+        }
+    } else if let Some(embedding) = object.remove("embedding")
+        && let Some(values) = embedding.get("values")
+    {
+        data.push(json!({
+            "object": "embedding",
+            "embedding": values,
+            "index": 0
+        }));
+    }
+
+    json!({
+        "object": "list",
+        "data": data,
+        "model": "gemini-embedding"
+    })
+}
+
 fn native_candidate_to_choice(candidate: &Value, position: usize) -> Value {
     let Some(candidate) = candidate.as_object() else {
         return json!({"index": position, "message": {"role":"assistant", "content": null}, "finish_reason": null});
@@ -779,6 +930,24 @@ mod tests {
 
     fn value(bytes: &Bytes) -> Value {
         serde_json::from_slice(bytes).unwrap()
+    }
+
+    #[test]
+    fn normalizes_embeddings_missing_index_and_converts_native_embeddings() {
+        let input_without_index = Bytes::from(
+            r#"{"object":"list","data":[{"object":"embedding","embedding":[0.1,0.2]}]}"#,
+        );
+        let converted = value(&convert_buffered(&input_without_index));
+        assert_eq!(converted.pointer("/data/0/index"), Some(&json!(0)));
+
+        let input_native_gemini = Bytes::from(r#"{"embedding":{"values":[0.1,0.2]}}"#);
+        let converted_native = value(&convert_buffered(&input_native_gemini));
+        assert_eq!(converted_native.pointer("/object"), Some(&json!("list")));
+        assert_eq!(converted_native.pointer("/data/0/index"), Some(&json!(0)));
+        assert_eq!(
+            converted_native.pointer("/data/0/embedding"),
+            Some(&json!([0.1, 0.2]))
+        );
     }
 
     #[test]
